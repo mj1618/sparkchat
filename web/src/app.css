@@ -812,6 +812,27 @@ img {
   text-overflow: ellipsis;
 }
 
+/* Guest sidebar header: the shared chat's name over a "Shared by X" line —
+   guests aren't members of the host workspace and shouldn't be told they are. */
+.sb-head-guest {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.sb-head-guest .sb-ws-name {
+  font-size: 14px;
+}
+
+.sb-ws-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sb-scroll {
   flex: 1;
   overflow-y: auto;
@@ -1556,6 +1577,85 @@ img {
 .composer {
   flex: none;
   padding: 0 20px 18px;
+  position: relative; /* anchors the @-mention picker */
+}
+
+/* ---- @-mention autocomplete ---- */
+
+.mention-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 20px;
+  right: 20px;
+  max-width: 340px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgba(29, 27, 38, 0.16);
+  padding: 4px;
+  z-index: 30;
+  overflow: hidden;
+}
+
+.composer.compact .mention-pop {
+  left: 14px;
+  right: 14px;
+}
+
+.mention-pop-head {
+  padding: 5px 8px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--ink);
+  text-align: left;
+}
+
+.mention-item.selected {
+  background: var(--accent-softer);
+}
+
+.mention-item-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+/* ---- rendered @mention tokens in message bodies ---- */
+
+.mention {
+  display: inline;
+  padding: 1px 4px 2px;
+  border-radius: 5px;
+  background: var(--accent-softer);
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* It's me — stronger tint so my own name jumps out of the scrollback. */
+.mention-me {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  box-shadow: inset 0 0 0 1px rgba(232, 89, 12, 0.25);
 }
 
 .composer.compact {

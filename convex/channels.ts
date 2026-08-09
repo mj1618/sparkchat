@@ -5,7 +5,9 @@ import type { QueryCtx } from "./_generated/server";
 import {
   requireWorkspaceMember,
   requireChannelAccess,
+  getChannelAccess,
   getChannelMembership,
+  getViewer,
   getWorkspaceMembership,
   isOnline,
   channelPeerIds,
@@ -48,7 +50,12 @@ async function dmOtherUser(
 export const listForWorkspace = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, { workspaceId }) => {
-    const { user, membership } = await requireWorkspaceMember(ctx, workspaceId);
+    // Empty (not a throw) when the viewer lost workspace access — a removed
+    // guest's live subscription re-runs this before the UI unmounts it.
+    const user = await getViewer(ctx);
+    if (!user) return [];
+    const membership = await getWorkspaceMembership(ctx, workspaceId, user._id);
+    if (!membership) return [];
     const channels = await ctx.db
       .query("channels")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
@@ -214,10 +221,11 @@ export const openDm = mutation({
 export const get = query({
   args: { channelId: v.id("channels") },
   handler: async (ctx, { channelId }) => {
-    const { user, channel, channelMembership } = await requireChannelAccess(
-      ctx,
-      channelId
-    );
+    // Null (not a throw) when the viewer can't read this channel — the UI
+    // shows the access screen; a just-ejected guest's console stays clean.
+    const access = await getChannelAccess(ctx, channelId);
+    if (!access) return null;
+    const { user, channel, channelMembership } = access;
     // Count exactly who the members popover lists (bots included): for public
     // channels, every non-guest human workspace member plus explicit
     // channelMembers rows (guests, bots, read-tracking rows) deduped; for
@@ -264,7 +272,10 @@ export const get = query({
 export const members = query({
   args: { channelId: v.id("channels") },
   handler: async (ctx, { channelId }) => {
-    const { channel, membership } = await requireChannelAccess(ctx, channelId);
+    // Empty (not a throw) when access is gone — see channels.get.
+    const access = await getChannelAccess(ctx, channelId);
+    if (!access) return [];
+    const { channel, membership } = access;
     const workspace = await ctx.db.get(channel.workspaceId);
     const workspaceName = workspace?.name ?? "Workspace";
     const viewerIsGuest = membership.role === "guest";
@@ -371,10 +382,11 @@ export const setTopic = mutation({
 export const markRead = mutation({
   args: { channelId: v.id("channels") },
   handler: async (ctx, { channelId }) => {
-    const { user, channelMembership } = await requireChannelAccess(
-      ctx,
-      channelId
-    );
+    // Best-effort bookkeeping: silently no-op if access just went away
+    // (an ejected guest's client fires this on focus before it unmounts).
+    const access = await getChannelAccess(ctx, channelId);
+    if (!access) return;
+    const { user, channelMembership } = access;
     const now = Date.now();
     if (channelMembership) {
       await ctx.db.patch(channelMembership._id, { lastReadTime: now });

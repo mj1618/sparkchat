@@ -39,7 +39,7 @@ import {
   isTextLike,
   shortTime,
 } from "./ui";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdown, mentionToken } from "./markdown";
 import { EmojiPicker } from "./emoji";
 
 type Msg = FunctionReturnType<typeof api.messages.list>["page"][number];
@@ -69,6 +69,7 @@ export default function ChannelView({
   const isDm = (info?.kind ?? summary?.kind) === "dm";
   const name = isDm ? dmUser?.name ?? "" : info?.name ?? summary?.name ?? "";
   const kind = info?.kind ?? summary?.kind ?? "channel";
+  const workspaceId = info?.workspaceId ?? summary?.workspaceId;
   const isExternal = kind === "external";
   // Single source of truth: channels.get counts exactly who the members
   // popover lists (bots included), so the two can never disagree.
@@ -191,6 +192,7 @@ export default function ChannelView({
         <TypingLine channelId={channelId} />
         <Composer
           channelId={channelId}
+          workspaceId={workspaceId}
           placeholder={`Message ${composerTarget}`}
           onSent={() => scrollerRef.current()}
         />
@@ -200,6 +202,7 @@ export default function ChannelView({
         <ThreadPanel
           parentId={threadId}
           channelId={channelId}
+          workspaceId={workspaceId}
           channelName={isDm ? name : `#${name}`}
           onClose={() => setThreadId(null)}
         />
@@ -778,6 +781,9 @@ export function MessageRow({
   const toggleReaction = useMutation(api.reactions.toggle);
   const removeMessage = useMutation(api.messages.remove);
   const editMessage = useMutation(api.messages.edit);
+  // Shared subscription (also used by the page shell) — lets my own
+  // @-mentions render with the stronger "that's you" tint.
+  const me = useQuery(api.users.me);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(m.text);
@@ -875,7 +881,7 @@ export function MessageRow({
           <>
             {m.text && (
               <div className="msg-text">
-                {renderMarkdown(m.text)}
+                {renderMarkdown(m.text, me?._id ?? null)}
                 {m.editedAt !== undefined && (
                   <span className="edited">(edited)</span>
                 )}
@@ -1100,11 +1106,13 @@ function FileCard({
 function ThreadPanel({
   parentId,
   channelId,
+  workspaceId,
   channelName,
   onClose,
 }: {
   parentId: Id<"messages">;
   channelId: Id<"channels">;
+  workspaceId?: Id<"workspaces">;
   channelName: string;
   onClose: () => void;
 }) {
@@ -1129,7 +1137,8 @@ function ThreadPanel({
         </button>
       </header>
       <div className="thread-scroll" ref={scrollRef}>
-        {thread === undefined ? (
+        {thread === undefined || thread === null ? (
+          // null = access went away (e.g. removed from the chat mid-thread)
           <div className="msg-loading">
             <div className="spinner spinner-sm" />
           </div>
@@ -1159,6 +1168,7 @@ function ThreadPanel({
       </div>
       <Composer
         channelId={channelId}
+        workspaceId={workspaceId}
         parentId={parentId}
         placeholder="Reply in thread"
         compact
@@ -1214,14 +1224,38 @@ type PendingFile = {
   status: "uploading" | "ready" | "error";
 };
 
+/**
+ * Where an @-mention is being typed: `start` is the index of the "@" in the
+ * draft, `query` the text between it and the caret. Null when the caret
+ * isn't inside a candidate mention.
+ */
+function findMentionContext(
+  value: string,
+  caret: number
+): { start: number; query: string } | null {
+  const upto = value.slice(0, caret);
+  const at = upto.lastIndexOf("@");
+  if (at === -1) return null;
+  // "@" must start the draft or follow whitespace / an opening bracket —
+  // email addresses and mid-word @s never trigger the picker.
+  if (at > 0 && !/[\s([{'"]/.test(upto[at - 1])) return null;
+  const query = upto.slice(at + 1);
+  if (query.length > 30) return null;
+  if (/[\n@[\]()`]/.test(query)) return null;
+  if (/^\s/.test(query)) return null; // "@ " reads as punctuation, not a mention
+  return { start: at, query };
+}
+
 function Composer({
   channelId,
+  workspaceId,
   parentId,
   placeholder,
   compact = false,
   onSent,
 }: {
   channelId: Id<"channels">;
+  workspaceId?: Id<"workspaces">;
   parentId?: Id<"messages">;
   placeholder: string;
   compact?: boolean;
@@ -1235,6 +1269,19 @@ function Composer({
   const [text, setText] = useState("");
   const [pending, setPending] = useState<PendingFile | null>(null);
   const [sending, setSending] = useState(false);
+  // ---- @-mention autocomplete ----
+  // Shares the page-level subscription; for guests the server already scopes
+  // this to people from their own chats.
+  const mentionables = useQuery(
+    api.workspaces.members,
+    workspaceId ? { workspaceId } : "skip"
+  );
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(
+    null
+  );
+  const [mentionSel, setMentionSel] = useState(0);
+  // "@" position the user Escape'd out of — don't reopen until it changes.
+  const mentionDismissedAtRef = useRef<number | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const lastTypingRef = useRef(0);
@@ -1270,10 +1317,68 @@ function Composer({
     el.style.height = Math.min(el.scrollHeight, 180) + "px";
   }
 
+  /** Re-derive the mention context from the draft + caret position. */
+  function refreshMention(value: string, caret: number) {
+    const m = findMentionContext(value, caret);
+    if (m === null) {
+      mentionDismissedAtRef.current = null;
+      setMention(null);
+      return;
+    }
+    if (mentionDismissedAtRef.current === m.start) {
+      setMention(null);
+      return;
+    }
+    mentionDismissedAtRef.current = null;
+    setMention(m);
+  }
+
+  // The list refilters as the query changes — snap the highlight back to top.
+  useEffect(() => {
+    setMentionSel(0);
+  }, [mention?.start, mention?.query]);
+
+  const mentionMatches = useMemo(() => {
+    if (mention === null || !mentionables) return [];
+    const q = mention.query.trim().toLowerCase();
+    return mentionables
+      .filter((mem) => !q || mem.name.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+        const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return a.name.localeCompare(b.name);
+      })
+      .slice(0, 6);
+  }, [mention, mentionables]);
+  const mentionOpen = mention !== null && mentionMatches.length > 0;
+  const mentionIndex = Math.min(mentionSel, mentionMatches.length - 1);
+
+  /** Replace the "@partial" being typed with a stable @[Name](id) token. */
+  function insertMention(member: { userId: Id<"users">; name: string }) {
+    if (!mention) return;
+    const caret = taRef.current?.selectionStart ?? text.length;
+    const before = text.slice(0, mention.start);
+    const after = text.slice(caret);
+    const token = mentionToken(member.name, member.userId) + " ";
+    setText(before + token + after);
+    setMention(null);
+    mentionDismissedAtRef.current = null;
+    requestAnimationFrame(() => {
+      const el = taRef.current;
+      if (!el) return;
+      const pos = before.length + token.length;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      autosize();
+    });
+  }
+
   function onChange(e: ChangeEvent<HTMLTextAreaElement>) {
     const v = e.target.value;
     setText(v);
     autosize();
+    refreshMention(v, e.target.selectionStart ?? v.length);
     if (v.trim()) {
       const now = Date.now();
       if (now - lastTypingRef.current > 2000) {
@@ -1365,6 +1470,8 @@ function Composer({
         fileSize: attachment?.file.size,
       });
       setText("");
+      setMention(null);
+      mentionDismissedAtRef.current = null;
       typedRef.current = false;
       lastTypingRef.current = 0;
       if (attachment) {
@@ -1384,6 +1491,31 @@ function Composer({
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mentionOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionSel((s) => (s + 1) % mentionMatches.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionSel(
+          (s) => (s - 1 + mentionMatches.length) % mentionMatches.length
+        );
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        insertMention(mentionMatches[mentionIndex]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        mentionDismissedAtRef.current = mention?.start ?? null;
+        setMention(null);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void doSend();
@@ -1396,6 +1528,42 @@ function Composer({
 
   return (
     <div className={`composer${compact ? " compact" : ""}`}>
+      {mentionOpen && (
+        <div className="mention-pop" role="listbox" aria-label="Mention someone">
+          <div className="mention-pop-head">People matching “@{mention?.query ?? ""}”</div>
+          {mentionMatches.map((mem, i) => (
+            <button
+              key={mem.userId}
+              type="button"
+              role="option"
+              aria-selected={i === mentionIndex}
+              className={`mention-item${i === mentionIndex ? " selected" : ""}`}
+              // mousedown (not click) so the textarea keeps focus + caret
+              onMouseDown={(e) => {
+                e.preventDefault();
+                insertMention(mem);
+              }}
+              onMouseEnter={() => setMentionSel(i)}
+            >
+              <Avatar
+                name={mem.name}
+                imageUrl={mem.imageUrl}
+                emoji={mem.isBot ? "🤖" : null}
+                size={20}
+              />
+              <span className="mention-item-name">{mem.name}</span>
+              {mem.isBot ? (
+                <span className="bot-tag">BOT</span>
+              ) : (
+                <span
+                  className={`presence${mem.online ? " online" : ""}`}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="composer-box">
         {pending && (
           <div className="attach-chip" data-status={pending.status}>
@@ -1452,6 +1620,12 @@ function Composer({
           value={text}
           onChange={onChange}
           onKeyDown={onKeyDown}
+          onSelect={(e) =>
+            refreshMention(
+              e.currentTarget.value,
+              e.currentTarget.selectionStart ?? e.currentTarget.value.length
+            )
+          }
         />
         <div className="composer-tools">
           <button

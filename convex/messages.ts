@@ -5,8 +5,10 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import {
   requireChannelAccess,
-  requireWorkspaceMember,
+  getChannelAccess,
   getChannelMembership,
+  getViewer,
+  getWorkspaceMembership,
 } from "./helpers";
 import { scheduleBotWebhooks } from "./bots";
 
@@ -106,7 +108,12 @@ export const list = query({
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, { channelId, paginationOpts }) => {
-    const { user } = await requireChannelAccess(ctx, channelId);
+    // Empty page (not a throw) when the viewer can't read this channel any
+    // more — a removed guest's live subscription re-runs before unmount.
+    const access = await getChannelAccess(ctx, channelId);
+    if (!access)
+      return { page: [], isDone: true, continueCursor: "" };
+    const { user } = access;
     const result = await ctx.db
       .query("messages")
       .withIndex("by_channel", (q) => q.eq("channelId", channelId))
@@ -124,9 +131,12 @@ export const list = query({
 export const listThread = query({
   args: { parentId: v.id("messages") },
   handler: async (ctx, { parentId }) => {
+    // Null (not a throw) when the thread's channel became unreadable.
     const parent = await ctx.db.get(parentId);
-    if (!parent) throw new Error("Message not found");
-    const { user } = await requireChannelAccess(ctx, parent.channelId);
+    if (!parent) return null;
+    const access = await getChannelAccess(ctx, parent.channelId);
+    if (!access) return null;
+    const { user } = access;
     const replies = await ctx.db
       .query("messages")
       .withIndex("by_parent", (q) => q.eq("parentId", parentId))
@@ -147,10 +157,11 @@ export const listThread = query({
 export const search = query({
   args: { workspaceId: v.id("workspaces"), query: v.string() },
   handler: async (ctx, { workspaceId, query: text }) => {
-    const { user, membership } = await requireWorkspaceMember(
-      ctx,
-      workspaceId
-    );
+    // Empty (not a throw) when workspace access is gone mid-search.
+    const user = await getViewer(ctx);
+    if (!user) return [];
+    const membership = await getWorkspaceMembership(ctx, workspaceId, user._id);
+    if (!membership) return [];
     const q = text.trim();
     if (q.length < 2) return [];
 

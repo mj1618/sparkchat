@@ -17,6 +17,7 @@ import {
   SearchIcon,
   shortTime,
 } from "./ui";
+import { stripMentionTokens } from "./markdown";
 
 type Channel = FunctionReturnType<typeof api.channels.listForWorkspace>[number];
 type Member = FunctionReturnType<typeof api.workspaces.members>[number];
@@ -46,6 +47,7 @@ export default function QuickSwitcher({
   channels,
   members,
   meId,
+  isGuest = false,
   onPick,
   onClose,
 }: {
@@ -53,6 +55,8 @@ export default function QuickSwitcher({
   channels: Channel[];
   members: Member[];
   meId: Id<"users"> | null;
+  /** Guests search only their shared chats — keep the copy scoped too. */
+  isGuest?: boolean;
   onPick: (pick: SwitcherPick) => void;
   onClose: () => void;
 }) {
@@ -100,7 +104,7 @@ export default function QuickSwitcher({
           kind: "message",
           channelId: h.channelId,
           label: h.channelLabel,
-          text: h.text,
+          text: stripMentionTokens(h.text),
           authorName: h.authorName,
           time: h._creationTime,
         })
@@ -221,7 +225,9 @@ export default function QuickSwitcher({
           <SearchIcon />
           <input
             className="qs-input"
-            placeholder="Search channels, people and messages"
+            placeholder={
+              isGuest ? "Search" : "Search channels, people and messages"
+            }
             value={q}
             autoFocus
             onChange={(e) => setQ(e.target.value)}

@@ -2,7 +2,8 @@ import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
 import {
   requireUser,
-  requireWorkspaceMember,
+  getViewer,
+  getWorkspaceMembership,
   isOnline,
   channelPeerIds,
 } from "./helpers";
@@ -64,12 +65,20 @@ export const listMine = query({
   },
 });
 
+/**
+ * Workspace doc + my role, or null when I can't see it. Null (not a throw)
+ * because a removed guest's client still subscribes to this for a moment —
+ * the UI routes null to the access screen.
+ */
 export const get = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, { workspaceId }) => {
-    const { membership } = await requireWorkspaceMember(ctx, workspaceId);
+    const user = await getViewer(ctx);
+    if (!user) return null;
+    const membership = await getWorkspaceMembership(ctx, workspaceId, user._id);
+    if (!membership) return null;
     const ws = await ctx.db.get(workspaceId);
-    if (!ws) throw new Error("Workspace not found");
+    if (!ws) return null;
     return { ...ws, myRole: membership.role };
   },
 });
@@ -82,10 +91,11 @@ export const get = query({
 export const members = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, { workspaceId }) => {
-    const { user, membership } = await requireWorkspaceMember(
-      ctx,
-      workspaceId
-    );
+    // Empty (not a throw) when access is gone — see workspaces.get.
+    const user = await getViewer(ctx);
+    if (!user) return [];
+    const membership = await getWorkspaceMembership(ctx, workspaceId, user._id);
+    if (!membership) return [];
     const rows = await ctx.db
       .query("members")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))

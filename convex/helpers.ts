@@ -3,6 +3,56 @@ import type { Doc, Id } from "./_generated/dataModel";
 
 type Ctx = QueryCtx | MutationCtx;
 
+/**
+ * Authenticated user row, or null. Reactive queries a client may
+ * legitimately lose access to mid-session (guest ejection, sign-out races)
+ * should use this + return null/empty instead of throwing, so the removed
+ * client's console stays clean while its subscriptions re-run.
+ */
+export async function getViewer(ctx: Ctx): Promise<Doc<"users"> | null> {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) return null;
+  return await ctx.db
+    .query("users")
+    .withIndex("by_token", (q) =>
+      q.eq("tokenIdentifier", identity.tokenIdentifier)
+    )
+    .unique();
+}
+
+/**
+ * Non-throwing channel access check: null when the viewer can't currently
+ * read the channel (removed guest, deleted channel, signed out). Mirrors
+ * requireChannelAccess's rules exactly.
+ */
+export async function getChannelAccess(
+  ctx: Ctx,
+  channelId: Id<"channels">
+): Promise<{
+  user: Doc<"users">;
+  channel: Doc<"channels">;
+  membership: Doc<"members">;
+  channelMembership: Doc<"channelMembers"> | null;
+} | null> {
+  const user = await getViewer(ctx);
+  if (!user) return null;
+  const channel = await ctx.db.get(channelId);
+  if (!channel) return null;
+  const membership = await getWorkspaceMembership(
+    ctx,
+    channel.workspaceId,
+    user._id
+  );
+  if (!membership) return null;
+  const channelMembership = await getChannelMembership(ctx, channelId, user._id);
+  if (channel.kind === "channel" || channel.kind === "external") {
+    if (membership.role === "guest" && !channelMembership) return null;
+  } else {
+    if (!channelMembership) return null;
+  }
+  return { user, channel, membership, channelMembership };
+}
+
 /** Authenticated user row, or throw. Every function starts here. */
 export async function requireUser(ctx: Ctx): Promise<Doc<"users">> {
   const identity = await ctx.auth.getUserIdentity();

@@ -17,6 +17,7 @@ import BotsPage from "./BotsPage";
 import QuickSwitcher, { type SwitcherPick } from "./QuickSwitcher";
 import UserMenu from "./UserMenu";
 import { CreateWorkspaceForm } from "./Home";
+import { textMentionsUserId } from "./markdown";
 import {
   FullScreenLoader,
   Modal,
@@ -58,30 +59,40 @@ export default function WorkspacePage({ view }: { view?: "bots" } = {}) {
   return (
     <WorkspaceErrorBoundary
       key={params.workspaceId}
-      fallback={
-        <div className="screen-center">
-          <div className="error-card">
-            <SparkMark size={36} />
-            <h1>You no longer have access to this workspace</h1>
-            <p>
-              Your access may have been removed, or the link is out of date.
-              If someone shared a chat with you, ask them for a fresh invite
-              link.
-            </p>
-            <button
-              className="btn"
-              onClick={() => {
-                window.location.href = import.meta.env.BASE_URL;
-              }}
-            >
-              Go to your workspaces
-            </button>
-          </div>
-        </div>
-      }
+      fallback={<WorkspaceAccessLost />}
     >
       <WorkspacePageInner view={view} />
     </WorkspaceErrorBoundary>
+  );
+}
+
+/**
+ * Calm landing for a viewer with no access to the workspace in the URL —
+ * normally reached because workspaces.get returned null (e.g. a guest whose
+ * last shared chat was revoked mid-session). The error boundary above is
+ * only a belt-and-braces fallback now that access queries return null
+ * instead of throwing.
+ */
+function WorkspaceAccessLost() {
+  return (
+    <div className="screen-center">
+      <div className="error-card">
+        <SparkMark size={36} />
+        <h1>You no longer have access to this workspace</h1>
+        <p>
+          Your access may have been removed, or the link is out of date. If
+          someone shared a chat with you, ask them for a fresh invite link.
+        </p>
+        <button
+          className="btn"
+          onClick={() => {
+            window.location.href = import.meta.env.BASE_URL;
+          }}
+        >
+          Go to your workspaces
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -166,6 +177,9 @@ function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
     };
   }, [totalUnread]);
 
+  // null (as opposed to still-loading undefined) = the server says I can't
+  // see this workspace — removed guest, revoked member, or a dead link.
+  if (workspace === null) return <WorkspaceAccessLost />;
   if (!workspaces || !workspace || !channels || !members) {
     return <FullScreenLoader />;
   }
@@ -183,6 +197,11 @@ function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
   const dmTargets = members.filter((m) => !m.isBot);
   const isGuest = workspace.myRole === "guest";
   const activeChannel = channels.find((c) => c._id === channelId);
+  // Guest sidebar title: the one chat they share, or a neutral plural.
+  const guestTitle =
+    externalChannels.length === 1
+      ? `#${externalChannels[0].name}`
+      : "Shared chats";
 
   async function openDmWith(otherUserId: Id<"users">) {
     const existing = dmByUser.get(otherUserId);
@@ -236,9 +255,22 @@ function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
       {/* ---- Sidebar ---- */}
       <aside className="sb">
         <div className="sb-head">
-          <span className="sb-ws-name" title={workspace.name}>
-            {workspace.name}
-          </span>
+          {isGuest ? (
+            // Guests aren't workspace members — frame the sidebar around the
+            // chat(s) shared with them, not the host org's workspace.
+            <div className="sb-head-guest">
+              <span className="sb-ws-name" title={guestTitle}>
+                {guestTitle}
+              </span>
+              <span className="sb-ws-sub" title={`Shared by ${workspace.name}`}>
+                Shared by {workspace.name}
+              </span>
+            </div>
+          ) : (
+            <span className="sb-ws-name" title={workspace.name}>
+              {workspace.name}
+            </span>
+          )}
         </div>
         <button
           className="sb-search"
@@ -246,7 +278,7 @@ function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
           title="Search (⌘K)"
         >
           <SearchIcon />
-          <span>Search {workspace.name}</span>
+          <span>{isGuest ? "Search" : `Search ${workspace.name}`}</span>
           <kbd>⌘K</kbd>
         </button>
         <div className="sb-scroll">
@@ -270,6 +302,7 @@ function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
                   channel={c}
                   active={c._id === channelId}
                   myName={me?.name ?? null}
+                  myId={me?._id ?? null}
                   onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
                 />
               ))}
@@ -296,6 +329,7 @@ function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
                   channel={c}
                   active={c._id === channelId}
                   myName={me?.name ?? null}
+                  myId={me?._id ?? null}
                   onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
                 />
               ))}
@@ -407,6 +441,7 @@ function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
           channels={channels}
           members={members}
           meId={me?._id ?? null}
+          isGuest={isGuest}
           onClose={() => setSwitcherOpen(false)}
           onPick={(pick: SwitcherPick) => {
             setSwitcherOpen(false);
@@ -534,19 +569,21 @@ function SidebarChannel({
   channel,
   active,
   myName,
+  myId,
   onClick,
 }: {
   channel: Channel;
   active: boolean;
   myName: string | null;
+  myId: Id<"users"> | null;
   onClick: () => void;
 }) {
   const unread = channel.unreadCount;
 
   // @-mention detection: peek at the newest messages only while the channel
   // actually has unreads (subscription is skipped otherwise, so the sidebar
-  // stays cheap). A badge turns red when an unread message mentions my
-  // display name (or my first name).
+  // stays cheap). Primary signal is the stable @[Name](userId) token the
+  // composer inserts; plain-text "@Name" typed by hand still counts too.
   const probing = unread > 0 && !active && myName !== null;
   const probe = usePaginatedQuery(
     api.messages.list,
@@ -556,7 +593,7 @@ function SidebarChannel({
   const hasMention = useMemo(() => {
     if (!probing || myName === null) return false;
     const first = myName.trim().split(/\s+/)[0] ?? myName;
-    const re = new RegExp(
+    const plainRe = new RegExp(
       `@(${escapeRegExp(myName.trim())}|${escapeRegExp(first)})(?![\\w])`,
       "i"
     );
@@ -564,12 +601,13 @@ function SidebarChannel({
     let seen = 0;
     for (const m of probe.results) {
       if (m.mine || m.deleted || m.system) continue;
-      if (re.test(m.text)) return true;
+      if (myId !== null && textMentionsUserId(m.text, myId)) return true;
+      if (plainRe.test(m.text)) return true;
       seen++;
       if (seen >= unread) break;
     }
     return false;
-  }, [probing, myName, probe.results, unread]);
+  }, [probing, myName, myId, probe.results, unread]);
 
   return (
     <button
