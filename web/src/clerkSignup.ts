@@ -28,7 +28,13 @@ let token: string | null = null;
 let fetchedAt = 0;
 let patched = false;
 
-/** Append the testing token to Clerk Frontend-API requests. */
+/**
+ * Append the testing token to Clerk sign-up requests only. The token exists
+ * purely to stand in for the captcha, and captcha only guards sign-up
+ * creation — attaching a (possibly stale) token to every Frontend-API call
+ * made Clerk's own session/client probes fail with 4xx noise in the console
+ * after sign-in.
+ */
 function installFetchPatch() {
   if (patched) return;
   patched = true;
@@ -41,7 +47,7 @@ function installFetchPatch() {
           : input instanceof URL
             ? input.href
             : input.url;
-      if (token && /\.clerk\.accounts\.dev\/v1\//.test(urlStr)) {
+      if (token && /\.clerk\.accounts\.dev\/v1\/client\/sign_ups/.test(urlStr)) {
         const url = new URL(urlStr);
         url.searchParams.set("__clerk_testing_token", token);
         if (typeof input === "string" || input instanceof URL) {

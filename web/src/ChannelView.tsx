@@ -30,13 +30,13 @@ import {
   shortTime,
 } from "./ui";
 import { renderMarkdown } from "./markdown";
+import { EmojiPicker } from "./emoji";
 
 type Msg = FunctionReturnType<typeof api.messages.list>["page"][number];
 type ChannelSummary = FunctionReturnType<
   typeof api.channels.listForWorkspace
 >[number];
 
-const REACTION_EMOJIS = ["👍", "✅", "👀", "🎉", "❤️"];
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 export default function ChannelView({
@@ -486,17 +486,13 @@ export function MessageRow({
   const isImage = !!m.fileType && m.fileType.startsWith("image/");
 
   return (
-    <div
-      className={`msg${grouped ? " grouped" : ""}`}
-      onMouseLeave={() => setPickerOpen(false)}
-    >
+    <div className={`msg${grouped ? " grouped" : ""}`}>
       <div className="msg-gutter">
         {grouped ? (
-          <span className="msg-hover-time">
-            {new Date(m._creationTime).toLocaleTimeString([], {
-              hour: "numeric",
-              minute: "2-digit",
-            })}
+          <span className="msg-hover-time" title={shortTime(m._creationTime)}>
+            {new Date(m._creationTime)
+              .toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+              .replace(/\s?[AP]M$/i, "")}
           </span>
         ) : (
           <Avatar name={m.author.name} imageUrl={m.author.imageUrl} size={36} />
@@ -621,23 +617,15 @@ export function MessageRow({
       </div>
 
       {!m.deleted && !editing && (
-        <div className="msg-actions">
+        <div className={`msg-actions${pickerOpen ? " open" : ""}`}>
           {pickerOpen && (
-            <div className="emoji-picker">
-              {REACTION_EMOJIS.map((e) => (
-                <button
-                  key={e}
-                  onClick={() => {
-                    toggleReaction({ messageId: m._id, emoji: e }).catch(
-                      () => {}
-                    );
-                    setPickerOpen(false);
-                  }}
-                >
-                  {e}
-                </button>
-              ))}
-            </div>
+            <EmojiPicker
+              onClose={() => setPickerOpen(false)}
+              onPick={(emoji) => {
+                toggleReaction({ messageId: m._id, emoji }).catch(() => {});
+                setPickerOpen(false);
+              }}
+            />
           )}
           <button
             className="icon-btn"
@@ -948,6 +936,13 @@ function Composer({
           </button>
         </div>
       </div>
+      {text.includes("\n") && (
+        <div className="composer-hint" aria-hidden="true">
+          <b>**bold**</b> <i>*italic*</i> <code>`code`</code>{" "}
+          <span className="composer-hint-sep">·</span> Enter sends,
+          Shift+Enter for a new line
+        </div>
+      )}
     </div>
   );
 }

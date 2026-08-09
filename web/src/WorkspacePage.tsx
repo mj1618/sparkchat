@@ -1,6 +1,12 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery, useMutation, usePaginatedQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -24,6 +30,17 @@ import {
 type Channel = FunctionReturnType<
   typeof api.channels.listForWorkspace
 >[number];
+
+/**
+ * Stable tile color for the workspace rail, derived from the workspace id so
+ * two workspaces with the same initials never look identical. Hues are spread
+ * around the wheel; saturation/lightness tuned to sit well on the dark rail.
+ */
+function workspaceTileColor(id: string): string {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return `hsl(${h % 360} 42% 38%)`;
+}
 
 export default function WorkspacePage() {
   const params = useParams();
@@ -126,12 +143,15 @@ export default function WorkspacePage() {
           <button
             key={w._id}
             className={`rail-ws${w._id === workspaceId ? " active" : ""}`}
-            title={w.name}
+            style={{ "--ws-tile": workspaceTileColor(w._id) } as CSSProperties}
             onClick={() => {
               if (w._id !== workspaceId) navigate(`/w/${w._id}`);
             }}
           >
             {initials(w.name)}
+            <span className="rail-tip" role="tooltip">
+              {w.name}
+            </span>
           </button>
         ))}
         <button
@@ -186,6 +206,7 @@ export default function WorkspacePage() {
                 key={c._id}
                 channel={c}
                 active={c._id === channelId}
+                myName={me?.name ?? null}
                 onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
               />
             ))}
@@ -302,16 +323,51 @@ export default function WorkspacePage() {
   );
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function SidebarChannel({
   channel,
   active,
+  myName,
   onClick,
 }: {
   channel: Channel;
   active: boolean;
+  myName: string | null;
   onClick: () => void;
 }) {
   const unread = channel.unreadCount;
+
+  // @-mention detection: peek at the newest messages only while the channel
+  // actually has unreads (subscription is skipped otherwise, so the sidebar
+  // stays cheap). A badge turns red when an unread message mentions my
+  // display name (or my first name).
+  const probing = unread > 0 && !active && myName !== null;
+  const probe = usePaginatedQuery(
+    api.messages.list,
+    probing ? { channelId: channel._id } : "skip",
+    { initialNumItems: 15 }
+  );
+  const hasMention = useMemo(() => {
+    if (!probing || myName === null) return false;
+    const first = myName.trim().split(/\s+/)[0] ?? myName;
+    const re = new RegExp(
+      `@(${escapeRegExp(myName.trim())}|${escapeRegExp(first)})(?![\\w])`,
+      "i"
+    );
+    // probe.results is newest-first; only look at the unread window.
+    let seen = 0;
+    for (const m of probe.results) {
+      if (m.mine || m.deleted || m.system) continue;
+      if (re.test(m.text)) return true;
+      seen++;
+      if (seen >= unread) break;
+    }
+    return false;
+  }, [probing, myName, probe.results, unread]);
+
   return (
     <button
       className={`sb-item${active ? " active" : ""}${
@@ -323,7 +379,14 @@ function SidebarChannel({
         {channel.kind === "private" ? <LockIcon /> : <HashIcon />}
       </span>
       <span className="sb-name">{channel.name}</span>
-      {unread > 0 && !active && <span className="badge">{unread}</span>}
+      {unread > 0 && !active && (
+        <span
+          className={`badge${hasMention ? " badge-mention" : ""}`}
+          title={hasMention ? "You were mentioned" : undefined}
+        >
+          {hasMention ? `@ ${unread}` : unread}
+        </span>
+      )}
     </button>
   );
 }

@@ -55,9 +55,15 @@ export default function InvitePage() {
                 : "You’ve been invited to join"}
             </p>
             <h1>{headline}</h1>
-            <p className="invite-sub">Sign in to accept your invitation.</p>
+            <p className="invite-sub">
+              Create your account to accept the invitation — or sign in if you
+              already have one.
+            </p>
           </div>
-          <AuthForm intent="signin" />
+          {/* Invite joiners are almost always new here: default to sign-up so
+              the first Clerk call is account creation, not a doomed sign-in
+              probe (which 4xxs in the console for unknown emails). */}
+          <AuthForm intent="signup" />
         </div>
       </Unauthenticated>
       <Authenticated>
