@@ -1444,50 +1444,73 @@ function Composer({
     taRef.current?.focus();
   }
 
-  async function doSend() {
-    const t = text.trim();
+  function doSend() {
+    const el = taRef.current;
+    // Read the DOM value, not React state: on rapid type+Enter the latest
+    // keystrokes may not have round-tripped through a render yet.
+    const raw = el ? el.value : text;
+    const t = raw.trim();
     const attachment = pending;
     const upload = uploadRef.current;
-    if (sending) return;
     if (!t && (!attachment || attachment.status === "error")) return;
     if (attachment && attachment.status === "error") return; // retry or remove first
-    setSending(true);
-    try {
-      let fileId: Id<"_storage"> | undefined;
-      if (attachment && upload) {
-        // Still uploading? Wait for it — nothing typed is ever dropped.
-        fileId = await upload.promise;
+    // Attachment sends serialize (they share the pending chip + upload ref);
+    // returning here leaves the draft untouched, so nothing is lost.
+    if (attachment && sending) return;
+
+    // Capture + clear SYNCHRONOUSLY, before any await. Clearing after the
+    // network round trip raced with fast subsequent keystrokes: characters
+    // typed during the in-flight send appended to the stale draft and were
+    // then wiped by the late setText(""), dropping or truncating messages.
+    setText("");
+    if (el) el.value = ""; // beat any keystroke that lands before the re-render
+    setMention(null);
+    mentionDismissedAtRef.current = null;
+    typedRef.current = false;
+    lastTypingRef.current = 0;
+    if (attachment) setSending(true);
+    autosize();
+    el?.focus(); // click-send moves focus to the button; bring it back
+
+    void (async () => {
+      try {
+        let fileId: Id<"_storage"> | undefined;
+        if (attachment && upload) {
+          // Still uploading? Wait for it — nothing typed is ever dropped.
+          fileId = await upload.promise;
+        }
+        await send({
+          channelId,
+          text: t,
+          parentId,
+          fileId,
+          fileName: attachment?.file.name,
+          fileType: attachment
+            ? attachment.file.type || "application/octet-stream"
+            : undefined,
+          fileSize: attachment?.file.size,
+        });
+        if (attachment) {
+          if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+          uploadRef.current = null;
+          setPending(null);
+        }
+        onSent?.();
+      } catch {
+        // Send (or upload) failed — restore the captured draft (in front of
+        // anything typed since) and keep the attachment chip.
+        setPending((p) =>
+          p && p.status === "uploading" ? { ...p, status: "error" } : p
+        );
+        setText((cur) => (cur ? `${raw} ${cur}` : raw));
+        requestAnimationFrame(autosize);
+      } finally {
+        if (attachment) {
+          setSending(false);
+          taRef.current?.focus();
+        }
       }
-      await send({
-        channelId,
-        text: t,
-        parentId,
-        fileId,
-        fileName: attachment?.file.name,
-        fileType: attachment
-          ? attachment.file.type || "application/octet-stream"
-          : undefined,
-        fileSize: attachment?.file.size,
-      });
-      setText("");
-      setMention(null);
-      mentionDismissedAtRef.current = null;
-      typedRef.current = false;
-      lastTypingRef.current = 0;
-      if (attachment) {
-        if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
-        uploadRef.current = null;
-        setPending(null);
-      }
-      requestAnimationFrame(autosize);
-      onSent?.();
-    } catch {
-      // Send (or upload) failed — text and attachment chip stay put.
-      setPending((p) => (p && p.status === "uploading" ? { ...p, status: "error" } : p));
-    } finally {
-      setSending(false);
-      taRef.current?.focus();
-    }
+    })();
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
