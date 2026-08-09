@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as bots from "../bots.js";
 import type * as channels from "../channels.js";
 import type * as devtools from "../devtools.js";
 import type * as files from "../files.js";
@@ -29,6 +30,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  bots: typeof bots;
   channels: typeof channels;
   devtools: typeof devtools;
   files: typeof files;

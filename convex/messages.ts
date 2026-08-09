@@ -8,6 +8,7 @@ import {
   requireWorkspaceMember,
   getChannelMembership,
 } from "./helpers";
+import { scheduleBotWebhooks } from "./bots";
 
 /** Join author, grouped reactions, replyCount, and file URL onto messages. */
 async function enrich(
@@ -251,6 +252,15 @@ export const send = mutation({
       )
       .unique();
     if (typingRow) await ctx.db.delete(typingRow._id);
+
+    // Notify installed bots that have outbound webhooks.
+    await scheduleBotWebhooks(ctx, {
+      channelId,
+      messageId,
+      text: trimmed,
+      authorId: user._id,
+      authorName: user.name,
+    });
 
     // Sending marks the channel read for me.
     const now = Date.now();

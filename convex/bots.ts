@@ -1,0 +1,583 @@
+import {
+  query,
+  mutation,
+  internalQuery,
+  internalMutation,
+  internalAction,
+} from "./_generated/server";
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import {
+  requireUser,
+  requireChannelAccess,
+  getWorkspaceMembership,
+  getChannelMembership,
+} from "./helpers";
+
+/** Crypto-random API token, shown in full only at create/regenerate time. */
+function newApiToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return (
+    "spark_" +
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+/** Bot shape safe to return after creation (token masked). */
+function publicBot(bot: Doc<"bots">) {
+  return {
+    _id: bot._id,
+    _creationTime: bot._creationTime,
+    userId: bot.userId,
+    name: bot.name,
+    description: bot.description,
+    avatarEmoji: bot.avatarEmoji,
+    webhookUrl: bot.webhookUrl,
+    tokenPreview: "spark_…" + bot.apiToken.slice(-4),
+    createdBy: bot.createdBy,
+  };
+}
+
+async function requireOwnedBot(
+  ctx: QueryCtx | MutationCtx,
+  botId: Id<"bots">
+): Promise<{ user: Doc<"users">; bot: Doc<"bots"> }> {
+  const user = await requireUser(ctx);
+  const bot = await ctx.db.get(botId);
+  if (!bot) throw new Error("Bot not found");
+  if (bot.createdBy !== user._id)
+    throw new Error("Only the bot's creator can do that");
+  return { user, bot };
+}
+
+/**
+ * Create a bot: a user row (isBot) plus a bots row holding the API token.
+ * The full token is returned ONCE here — afterwards only a preview is shown.
+ */
+export const create = mutation({
+  args: {
+    name: v.string(),
+    description: v.optional(v.string()),
+    avatarEmoji: v.optional(v.string()),
+    webhookUrl: v.optional(v.string()),
+  },
+  handler: async (ctx, { name, description, avatarEmoji, webhookUrl }) => {
+    const user = await requireUser(ctx);
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Bot name is required");
+    if (webhookUrl && !/^https?:\/\//.test(webhookUrl))
+      throw new Error("Webhook URL must start with http:// or https://");
+    const botUserId = await ctx.db.insert("users", {
+      tokenIdentifier: `bot|${crypto.randomUUID()}`,
+      name: trimmed,
+      isBot: true,
+    });
+    const apiToken = newApiToken();
+    const botId = await ctx.db.insert("bots", {
+      userId: botUserId,
+      name: trimmed,
+      description,
+      avatarEmoji,
+      webhookUrl,
+      apiToken,
+      createdBy: user._id,
+    });
+    return { botId, apiToken };
+  },
+});
+
+/** Bots I created (tokens masked). */
+export const listMine = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireUser(ctx);
+    const bots = await ctx.db
+      .query("bots")
+      .withIndex("by_creator", (q) => q.eq("createdBy", user._id))
+      .collect();
+    return bots.map(publicBot);
+  },
+});
+
+/** One of my bots (token masked). */
+export const get = query({
+  args: { botId: v.id("bots") },
+  handler: async (ctx, { botId }) => {
+    const { bot } = await requireOwnedBot(ctx, botId);
+    return publicBot(bot);
+  },
+});
+
+/** Set or clear (pass no webhookUrl) the outbound webhook. Creator only. */
+export const setWebhook = mutation({
+  args: { botId: v.id("bots"), webhookUrl: v.optional(v.string()) },
+  handler: async (ctx, { botId, webhookUrl }) => {
+    const { bot } = await requireOwnedBot(ctx, botId);
+    if (webhookUrl && !/^https?:\/\//.test(webhookUrl))
+      throw new Error("Webhook URL must start with http:// or https://");
+    await ctx.db.patch(bot._id, { webhookUrl: webhookUrl ?? undefined });
+  },
+});
+
+/** Rotate the API token; the old one stops working immediately. */
+export const regenerateToken = mutation({
+  args: { botId: v.id("bots") },
+  handler: async (ctx, { botId }) => {
+    const { bot } = await requireOwnedBot(ctx, botId);
+    const apiToken = newApiToken();
+    await ctx.db.patch(bot._id, { apiToken });
+    return { apiToken };
+  },
+});
+
+/**
+ * Install a bot into a channel — like inviting a person. Adds the bot's user
+ * to the workspace (role "bot") and to the channel's channelMembers.
+ * Any non-guest member with access to the channel can install.
+ */
+export const installToChannel = mutation({
+  args: { botId: v.id("bots"), channelId: v.id("channels") },
+  handler: async (ctx, { botId, channelId }) => {
+    const { user, channel, membership } = await requireChannelAccess(
+      ctx,
+      channelId
+    );
+    if (membership.role === "guest")
+      throw new Error("Guests cannot install bots");
+    const bot = await ctx.db.get(botId);
+    if (!bot) throw new Error("Bot not found");
+
+    const wsMembership = await getWorkspaceMembership(
+      ctx,
+      channel.workspaceId,
+      bot.userId
+    );
+    if (!wsMembership) {
+      await ctx.db.insert("members", {
+        workspaceId: channel.workspaceId,
+        userId: bot.userId,
+        role: "bot",
+      });
+    }
+    const cm = await getChannelMembership(ctx, channelId, bot.userId);
+    if (cm) return { installed: false }; // already there
+    await ctx.db.insert("channelMembers", {
+      channelId,
+      userId: bot.userId,
+      lastReadTime: Date.now(),
+    });
+    await ctx.db.insert("messages", {
+      channelId,
+      authorId: bot.userId,
+      text: `${bot.avatarEmoji ?? "🤖"} ${bot.name} was added by ${user.name}`,
+      system: true,
+    });
+    return { installed: true };
+  },
+});
+
+/** Bots installed in a channel. */
+export const listForChannel = query({
+  args: { channelId: v.id("channels") },
+  handler: async (ctx, { channelId }) => {
+    const { user } = await requireChannelAccess(ctx, channelId);
+    const rows = await ctx.db
+      .query("channelMembers")
+      .withIndex("by_channel", (q) => q.eq("channelId", channelId))
+      .collect();
+    const out = [];
+    for (const row of rows) {
+      const u = await ctx.db.get(row.userId);
+      if (!u?.isBot) continue;
+      const bot = await ctx.db
+        .query("bots")
+        .withIndex("by_user", (q) => q.eq("userId", row.userId))
+        .unique();
+      if (!bot) continue;
+      out.push({
+        botId: bot._id,
+        userId: bot.userId,
+        name: bot.name,
+        description: bot.description,
+        avatarEmoji: bot.avatarEmoji,
+        hasWebhook: !!bot.webhookUrl,
+        mine: bot.createdBy === user._id,
+      });
+    }
+    return out;
+  },
+});
+
+/** Remove a bot from a channel (and from the workspace if that was its last channel there). */
+export const uninstall = mutation({
+  args: { botId: v.id("bots"), channelId: v.id("channels") },
+  handler: async (ctx, { botId, channelId }) => {
+    const { channel, membership } = await requireChannelAccess(ctx, channelId);
+    if (membership.role === "guest")
+      throw new Error("Guests cannot remove bots");
+    const bot = await ctx.db.get(botId);
+    if (!bot) throw new Error("Bot not found");
+    const cm = await getChannelMembership(ctx, channelId, bot.userId);
+    if (cm) await ctx.db.delete(cm._id);
+
+    // If the bot is in no other channel of this workspace, drop its membership.
+    const remaining = await ctx.db
+      .query("channelMembers")
+      .withIndex("by_user", (q) => q.eq("userId", bot.userId))
+      .collect();
+    let stillInWorkspace = false;
+    for (const r of remaining) {
+      const c = await ctx.db.get(r.channelId);
+      if (c && c.workspaceId === channel.workspaceId) {
+        stillInWorkspace = true;
+        break;
+      }
+    }
+    if (!stillInWorkspace) {
+      const wsMembership = await getWorkspaceMembership(
+        ctx,
+        channel.workspaceId,
+        bot.userId
+      );
+      if (wsMembership) await ctx.db.delete(wsMembership._id);
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Outbound webhooks
+// ---------------------------------------------------------------------------
+
+/**
+ * After a message lands in a channel, POST it to every installed bot that has
+ * a webhookUrl (except the author itself, so bots don't loop on their own
+ * messages). Fire-and-forget: scheduled action, failures ignored.
+ */
+export async function scheduleBotWebhooks(
+  ctx: MutationCtx,
+  args: {
+    channelId: Id<"channels">;
+    messageId: Id<"messages">;
+    text: string;
+    authorId: Id<"users">;
+    authorName: string;
+  }
+) {
+  const rows = await ctx.db
+    .query("channelMembers")
+    .withIndex("by_channel", (q) => q.eq("channelId", args.channelId))
+    .collect();
+  const urls: string[] = [];
+  for (const row of rows) {
+    if (row.userId === args.authorId) continue;
+    const u = await ctx.db.get(row.userId);
+    if (!u?.isBot) continue;
+    const bot = await ctx.db
+      .query("bots")
+      .withIndex("by_user", (q) => q.eq("userId", row.userId))
+      .unique();
+    if (bot?.webhookUrl) urls.push(bot.webhookUrl);
+  }
+  if (urls.length === 0) return;
+  const channel = await ctx.db.get(args.channelId);
+  const workspace = channel ? await ctx.db.get(channel.workspaceId) : null;
+  const payload = JSON.stringify({
+    channelId: args.channelId,
+    channelName: channel?.name ?? "",
+    workspaceName: workspace?.name ?? "",
+    author: args.authorName,
+    text: args.text,
+    messageId: args.messageId,
+    ts: Date.now(),
+  });
+  await ctx.scheduler.runAfter(0, internal.bots.deliverWebhooks, {
+    urls,
+    payload,
+  });
+}
+
+/** POST the payload to each webhook with a 5s timeout; ignore all failures. */
+export const deliverWebhooks = internalAction({
+  args: { urls: v.array(v.string()), payload: v.string() },
+  handler: async (_ctx, { urls, payload }) => {
+    await Promise.all(
+      urls.map(async (url) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          await fetch(url, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: payload,
+            signal: controller.signal,
+          });
+        } catch {
+          // Outbound webhooks are best-effort by design.
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Internal functions backing the HTTP + MCP endpoints (Bearer apiToken auth)
+// ---------------------------------------------------------------------------
+
+type ApiError = { ok: false; status: number; error: string };
+const err = (status: number, error: string): ApiError => ({
+  ok: false,
+  status,
+  error,
+});
+
+async function botByToken(
+  ctx: QueryCtx | MutationCtx,
+  apiToken: string
+): Promise<Doc<"bots"> | null> {
+  if (!apiToken) return null;
+  return await ctx.db
+    .query("bots")
+    .withIndex("by_apiToken", (q) => q.eq("apiToken", apiToken))
+    .unique();
+}
+
+/** POST /bot/message + MCP send_message: post as the bot into a channel. */
+export const apiSend = internalMutation({
+  args: {
+    apiToken: v.string(),
+    channelId: v.string(),
+    text: v.string(),
+  },
+  handler: async (ctx, { apiToken, channelId, text }) => {
+    const bot = await botByToken(ctx, apiToken);
+    if (!bot) return err(401, "Invalid API token");
+    const id = ctx.db.normalizeId("channels", channelId);
+    if (!id) return err(400, "Invalid channelId");
+    const channel = await ctx.db.get(id);
+    if (!channel) return err(404, "Channel not found");
+    const cm = await getChannelMembership(ctx, id, bot.userId);
+    if (!cm) return err(403, "Bot is not installed in this channel");
+    const trimmed = text.trim();
+    if (!trimmed) return err(400, "Message text is empty");
+    const messageId = await ctx.db.insert("messages", {
+      channelId: id,
+      authorId: bot.userId,
+      text: trimmed,
+    });
+    await ctx.db.patch(cm._id, { lastReadTime: Date.now() });
+    await scheduleBotWebhooks(ctx, {
+      channelId: id,
+      messageId,
+      text: trimmed,
+      authorId: bot.userId,
+      authorName: bot.name,
+    });
+    return { ok: true as const, messageId };
+  },
+});
+
+/** GET /bot/channels + MCP list_channels: channels the bot is installed in. */
+export const apiChannels = internalQuery({
+  args: { apiToken: v.string() },
+  handler: async (ctx, { apiToken }) => {
+    const bot = await botByToken(ctx, apiToken);
+    if (!bot) return err(401, "Invalid API token");
+    const rows = await ctx.db
+      .query("channelMembers")
+      .withIndex("by_user", (q) => q.eq("userId", bot.userId))
+      .collect();
+    const channels = [];
+    for (const row of rows) {
+      const channel = await ctx.db.get(row.channelId);
+      if (!channel) continue;
+      const workspace = await ctx.db.get(channel.workspaceId);
+      channels.push({
+        channelId: channel._id,
+        name: channel.name,
+        kind: channel.kind,
+        workspaceId: channel.workspaceId,
+        workspaceName: workspace?.name ?? "",
+      });
+    }
+    return { ok: true as const, bot: bot.name, channels };
+  },
+});
+
+/** GET /bot/messages + MCP read_messages: recent messages (oldest first). */
+export const apiMessages = internalQuery({
+  args: {
+    apiToken: v.string(),
+    channelId: v.string(),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, { apiToken, channelId, limit }) => {
+    const bot = await botByToken(ctx, apiToken);
+    if (!bot) return err(401, "Invalid API token");
+    const id = ctx.db.normalizeId("channels", channelId);
+    if (!id) return err(400, "Invalid channelId");
+    const cm = await getChannelMembership(ctx, id, bot.userId);
+    if (!cm) return err(403, "Bot is not installed in this channel");
+    const n = Math.max(1, Math.min(Math.floor(limit ?? 25), 100));
+    const rows = await ctx.db
+      .query("messages")
+      .withIndex("by_channel", (q) => q.eq("channelId", id))
+      .order("desc")
+      .filter((q) => q.eq(q.field("deletedAt"), undefined))
+      .take(n);
+    const userCache = new Map<Id<"users">, Doc<"users"> | null>();
+    const messages = [];
+    for (const m of rows.reverse()) {
+      if (!userCache.has(m.authorId))
+        userCache.set(m.authorId, await ctx.db.get(m.authorId));
+      const author = userCache.get(m.authorId) ?? null;
+      messages.push({
+        id: m._id,
+        text: m.text,
+        author: author?.name ?? "Unknown",
+        authorIsBot: author?.isBot ?? false,
+        system: m.system ?? false,
+        ts: m._creationTime,
+      });
+    }
+    return { ok: true as const, messages };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// CLI test helpers (internal — not callable from clients)
+// ---------------------------------------------------------------------------
+
+/**
+ * Seed an isolated workspace + channel + two bots for end-to-end HTTP tests:
+ *   npx convex run bots:testSetup '{"echoWebhookUrl":"https://<site>/bot/echo?token=..."}'
+ * Bot A ("Pinger") posts; bot B ("Echo Bot") has the webhook. Clean up with
+ * bots:testCleanup.
+ */
+export const testSetup = internalMutation({
+  args: { echoWebhookUrl: v.optional(v.string()) },
+  handler: async (ctx, { echoWebhookUrl }) => {
+    const ownerId = await ctx.db.insert("users", {
+      tokenIdentifier: `test|bot-owner-${crypto.randomUUID()}`,
+      name: "Bot Tester",
+    });
+    const workspaceId = await ctx.db.insert("workspaces", {
+      name: "Bot Test WS",
+      createdBy: ownerId,
+    });
+    await ctx.db.insert("members", {
+      workspaceId,
+      userId: ownerId,
+      role: "owner",
+    });
+    const channelId = await ctx.db.insert("channels", {
+      workspaceId,
+      name: "bot-lab",
+      kind: "channel",
+      createdBy: ownerId,
+    });
+    await ctx.db.insert("channelMembers", {
+      channelId,
+      userId: ownerId,
+      lastReadTime: Date.now(),
+    });
+
+    const makeBot = async (name: string, webhookUrl?: string) => {
+      const userId = await ctx.db.insert("users", {
+        tokenIdentifier: `bot|${crypto.randomUUID()}`,
+        name,
+        isBot: true,
+      });
+      const apiToken = newApiToken();
+      const botId = await ctx.db.insert("bots", {
+        userId,
+        name,
+        apiToken,
+        webhookUrl,
+        createdBy: ownerId,
+      });
+      await ctx.db.insert("members", { workspaceId, userId, role: "bot" });
+      await ctx.db.insert("channelMembers", {
+        channelId,
+        userId,
+        lastReadTime: Date.now(),
+      });
+      return { botId, apiToken };
+    };
+    const pinger = await makeBot("Pinger");
+    const echo = await makeBot("Echo Bot", echoWebhookUrl);
+    return { workspaceId, channelId, pinger, echo };
+  },
+});
+
+/** Set a bot's webhookUrl from the CLI (tokens aren't known before setup). */
+export const testSetBotWebhook = internalMutation({
+  args: { botId: v.id("bots"), webhookUrl: v.optional(v.string()) },
+  handler: async (ctx, { botId, webhookUrl }) => {
+    await ctx.db.patch(botId, { webhookUrl: webhookUrl ?? undefined });
+  },
+});
+
+/** List a channel's messages from the CLI (for verifying HTTP posts). */
+export const testListMessages = internalQuery({
+  args: { channelId: v.id("channels") },
+  handler: async (ctx, { channelId }) => {
+    const rows = await ctx.db
+      .query("messages")
+      .withIndex("by_channel", (q) => q.eq("channelId", channelId))
+      .collect();
+    const out = [];
+    for (const m of rows) {
+      const author = await ctx.db.get(m.authorId);
+      out.push({ id: m._id, author: author?.name, text: m.text });
+    }
+    return out;
+  },
+});
+
+/** Delete everything testSetup created. */
+export const testCleanup = internalMutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, { workspaceId }) => {
+    const channels = await ctx.db
+      .query("channels")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .collect();
+    for (const channel of channels) {
+      for (const m of await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channelId", channel._id))
+        .collect())
+        await ctx.db.delete(m._id);
+      for (const cm of await ctx.db
+        .query("channelMembers")
+        .withIndex("by_channel", (q) => q.eq("channelId", channel._id))
+        .collect())
+        await ctx.db.delete(cm._id);
+      await ctx.db.delete(channel._id);
+    }
+    const members = await ctx.db
+      .query("members")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .collect();
+    for (const member of members) {
+      const u = await ctx.db.get(member.userId);
+      if (u?.isBot) {
+        const bot = await ctx.db
+          .query("bots")
+          .withIndex("by_user", (q) => q.eq("userId", u._id))
+          .unique();
+        if (bot) await ctx.db.delete(bot._id);
+        await ctx.db.delete(u._id);
+      } else if (u?.tokenIdentifier.startsWith("test|")) {
+        await ctx.db.delete(u._id);
+      }
+      await ctx.db.delete(member._id);
+    }
+    await ctx.db.delete(workspaceId);
+  },
+});

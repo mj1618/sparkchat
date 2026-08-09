@@ -123,7 +123,8 @@ export default defineSchema({
     isPublic: v.optional(v.boolean()), // listed in the bot directory
   })
     .index("by_apiToken", ["apiToken"])
-    .index("by_creator", ["createdBy"]),
+    .index("by_creator", ["createdBy"])
+    .index("by_user", ["userId"]),
 
   // build-progress entries for the live progress page (not app data)
   progress: defineTable({
