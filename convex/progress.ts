@@ -11,6 +11,17 @@ export const list = query({
   },
 });
 
+export const remove = mutation({
+  args: { piece: v.string() },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("progress")
+      .withIndex("by_piece", (q) => q.eq("piece", args.piece))
+      .first();
+    if (existing) await ctx.db.delete(existing._id);
+  },
+});
+
 export const set = mutation({
   args: {
     piece: v.string(),
