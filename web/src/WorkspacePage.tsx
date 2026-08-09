@@ -1,9 +1,11 @@
 import {
+  Component,
   useEffect,
   useMemo,
   useState,
   type CSSProperties,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useMutation, usePaginatedQuery } from "convex/react";
@@ -217,17 +219,6 @@ export default function WorkspacePage({ view }: { view?: "bots" } = {}) {
                   onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
                 />
               ))}
-              {!isGuest && (
-                <button
-                  className={`sb-item${view === "bots" ? " active" : ""}`}
-                  onClick={() => navigate(`/w/${workspaceId}/bots`)}
-                >
-                  <span className="sb-glyph">
-                    <BotIcon size={14} />
-                  </span>
-                  <span className="sb-name">Bots</span>
-                </button>
-              )}
             </div>
           )}
 
@@ -302,10 +293,20 @@ export default function WorkspacePage({ view }: { view?: "bots" } = {}) {
           </div>
         </div>
         {!isGuest && (
-          <button className="sb-invite" onClick={() => setModal("invite")}>
-            <LinkIcon />
-            <span>Invite people</span>
-          </button>
+          <div className="sb-tools">
+            <button
+              className={`sb-tool${view === "bots" ? " active" : ""}`}
+              title="Manage bots and integrations for this workspace"
+              onClick={() => navigate(`/w/${workspaceId}/bots`)}
+            >
+              <BotIcon size={15} />
+              <span>Bots &amp; integrations</span>
+            </button>
+            <button className="sb-tool" onClick={() => setModal("invite")}>
+              <LinkIcon />
+              <span>Invite people</span>
+            </button>
+          </div>
         )}
       </aside>
 
@@ -317,13 +318,20 @@ export default function WorkspacePage({ view }: { view?: "bots" } = {}) {
           channels={channels}
         />
       ) : channelId ? (
-        <ChannelView
-          key={channelId}
-          channelId={channelId}
-          summary={activeChannel}
-          workspaceMemberCount={members.filter((m) => !m.isBot).length}
-          canManage={!isGuest}
-        />
+        activeChannel === undefined ? (
+          <ChannelAccessDenied workspaceId={workspaceId} />
+        ) : (
+          <ChannelErrorBoundary
+            key={channelId}
+            fallback={<ChannelAccessDenied workspaceId={workspaceId} />}
+          >
+            <ChannelView
+              channelId={channelId}
+              summary={activeChannel}
+              canManage={!isGuest}
+            />
+          </ChannelErrorBoundary>
+        )
       ) : (
         <main className="main main-empty">
           {channels.length === 0 && (
@@ -393,6 +401,75 @@ export default function WorkspacePage({ view }: { view?: "bots" } = {}) {
       )}
     </div>
   );
+}
+
+/**
+ * Shown instead of a channel the viewer can't read: the URL points at a
+ * channel that isn't in their visible list (private, deleted, or they were
+ * removed). Deliberately vague — it never confirms whether the channel
+ * exists. A brief grace period avoids flashing during navigation races
+ * (e.g. opening a channel created milliseconds ago).
+ */
+function ChannelAccessDenied({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
+  const navigate = useNavigate();
+  const [settled, setSettled] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), 700);
+    return () => clearTimeout(t);
+  }, []);
+
+  if (!settled) {
+    return (
+      <main className="main main-empty">
+        <div className="msg-loading">
+          <div className="spinner" />
+        </div>
+      </main>
+    );
+  }
+  return (
+    <main className="main main-empty">
+      <div className="empty-state">
+        <div className="empty-icon">
+          <LockIcon />
+        </div>
+        <h2>You don&rsquo;t have access to this channel</h2>
+        <p>
+          It may be private, you may have been removed, or the link points to
+          a channel that doesn&rsquo;t exist. If this is a shared chat, ask
+          for a fresh invite link.
+        </p>
+        <button
+          className="btn empty-cta"
+          onClick={() => navigate(`/w/${workspaceId}`, { replace: true })}
+        >
+          Go to your workspace
+        </button>
+      </div>
+    </main>
+  );
+}
+
+/**
+ * Catches live permission errors from an open channel's subscriptions — e.g.
+ * a guest being removed mid-session — and swaps in the access-denied panel
+ * instead of taking the whole app down.
+ */
+class ChannelErrorBoundary extends Component<
+  { fallback: ReactNode; children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) return this.props.fallback;
+    return this.props.children;
+  }
 }
 
 function escapeRegExp(s: string): string {

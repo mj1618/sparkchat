@@ -63,6 +63,51 @@ export const create = mutation({
   },
 });
 
+/**
+ * Revoke the current invite link and mint a fresh one. Anyone who could
+ * create the link can rotate it (non-guest members). Old tokens immediately
+ * stop working: preview returns null and accept throws for revoked invites,
+ * but people who already joined keep their access.
+ */
+export const regenerate = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    channelId: v.optional(v.id("channels")),
+  },
+  handler: async (ctx, { workspaceId, channelId }) => {
+    const { user, membership } = await requireWorkspaceMember(ctx, workspaceId);
+    if (membership.role === "guest" || membership.role === "bot")
+      throw new Error("Guests cannot manage invites");
+    if (channelId) {
+      const channel = await ctx.db.get(channelId);
+      if (!channel || channel.workspaceId !== workspaceId)
+        throw new Error("Channel not found in this workspace");
+      if (channel.kind === "dm") throw new Error("DMs don't have invites");
+    }
+    const existing = await ctx.db
+      .query("invites")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .collect();
+    for (const invite of existing) {
+      const sameTarget = channelId
+        ? invite.channelId === channelId
+        : invite.channelId === undefined;
+      if (sameTarget && !invite.revoked)
+        await ctx.db.patch(invite._id, { revoked: true });
+    }
+    const token = generateToken();
+    await ctx.db.insert("invites", {
+      token,
+      workspaceId,
+      channelId,
+      role: channelId ? "guest" : "member",
+      createdBy: user._id,
+      uses: 0,
+    });
+    return token;
+  },
+});
+
 /** Public preview of an invite (no auth): workspace/channel names. */
 export const preview = query({
   args: { token: v.string() },

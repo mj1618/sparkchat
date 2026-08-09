@@ -2816,3 +2816,478 @@ div.form-error {
     padding-left: 0;
   }
 }
+
+/* ---- Sidebar workspace tools (Bots, Invite) — utilities, not channels ---- */
+
+.sb-tools {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.sb-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+
+.sb-tool:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sb-tool.active {
+  border-color: var(--accent);
+  background: var(--accent-softer);
+  color: var(--accent);
+}
+
+/* ---- Channel header: copy channel ID ---- */
+
+.ch-copy-id {
+  color: var(--muted);
+}
+
+/* ---- Bot row: manage actions, webhook line ---- */
+
+.bot-row-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bot-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: var(--radius);
+  padding: 3px 9px;
+  transition: border-color 0.1s ease, color 0.1s ease;
+}
+
+.bot-action:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.bot-action.danger:hover:not(:disabled) {
+  border-color: #c92a2a;
+  color: #c92a2a;
+}
+
+.bot-action:disabled {
+  opacity: 0.6;
+}
+
+.bot-action svg {
+  width: 12px;
+  height: 12px;
+}
+
+.bot-hook-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.bot-hook-label {
+  flex: none;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  font-size: 10.5px;
+  letter-spacing: 0.4px;
+}
+
+.bot-hook-url {
+  color: var(--ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.bot-hook-none {
+  color: var(--muted);
+}
+
+.bot-hook-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  padding: 5px 8px;
+}
+
+.bot-hook-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bot-hook-status.ok {
+  color: #2b8a3e;
+}
+
+.bot-hook-status.failed {
+  color: #c92a2a;
+}
+
+.bot-hook-status.idle {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.bot-hook-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* ---- Create-bot result: installed chip ---- */
+
+.bot-installed-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #2b8a3e;
+  background: #ebfbee;
+  border: 1px solid #b2f2bb;
+  border-radius: var(--radius);
+  padding: 7px 10px;
+}
+
+.bot-installed-chip svg {
+  flex: none;
+}
+
+/* ============================================================
+   External-chat lifecycle + composer attachments (round 2)
+   ============================================================ */
+
+/* ---- Pending attachment chip in the composer ---- */
+
+.attach-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sidebar);
+  max-width: 420px;
+}
+
+.attach-chip[data-status="error"] {
+  border-color: var(--danger);
+  background: #fdf1f1;
+}
+
+.attach-chip-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  flex: none;
+}
+
+.attach-chip-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  flex: none;
+}
+
+.attach-chip-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.attach-chip-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attach-chip-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.attach-chip[data-status="error"] .attach-chip-sub {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.attach-chip-retry {
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.attach-chip-retry:hover {
+  text-decoration: underline;
+}
+
+.attach-chip-x {
+  flex: none;
+}
+
+/* ---- Attachment cards in the message list ---- */
+
+.file-card {
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  max-width: 420px;
+  overflow: hidden;
+}
+
+.file-card-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+}
+
+.file-card-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  flex: none;
+}
+
+.file-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.file-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+
+.file-card-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.file-card-dl {
+  flex: none;
+}
+
+a.file-card-dl {
+  text-decoration: none;
+}
+
+.file-card-preview {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--sidebar);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  max-height: 130px;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Image attachments: caption strip with size + download */
+
+.msg-img-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  max-width: 360px;
+}
+
+.msg-img-wrap .msg-img {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+}
+
+.msg-img-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--sidebar);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.msg-img-caption-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.msg-img-caption-size {
+  flex: none;
+}
+
+a.msg-img-dl {
+  flex: none;
+  text-decoration: none;
+}
+
+/* ---- Share-link modal: regenerate ---- */
+
+.regen-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  min-height: 30px;
+}
+
+.btn-regen {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--radius);
+}
+
+.btn-regen:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--hover);
+}
+
+.regen-warn {
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.btn-danger {
+  background: var(--danger);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #b02525;
+}
+
+.regen-done {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--green);
+}
+
+/* ---- Members popover: remove guest ---- */
+
+.members-pop-remove {
+  flex: none;
+  opacity: 0;
+}
+
+.members-pop-row:hover .members-pop-remove {
+  opacity: 1;
+}
+
+.members-pop-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.members-pop-confirm .btn {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+/* Org badges can carry a workspace name — keep long ones tidy */
+.ext-tag {
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

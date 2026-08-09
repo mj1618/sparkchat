@@ -13,8 +13,11 @@ import {
   HashIcon,
   LockIcon,
   Modal,
+  PencilIcon,
   PlusIcon,
+  TrashIcon,
   Avatar,
+  shortTime,
 } from "./ui";
 import { EmojiPicker } from "./emoji";
 
@@ -146,9 +149,49 @@ function BotRow({
 }) {
   const install = useMutation(api.bots.installToChannel);
   const uninstall = useMutation(api.bots.uninstall);
+  const rotateToken = useMutation(api.bots.regenerateToken);
+  const deleteBot = useMutation(api.bots.remove);
   const navigate = useNavigate();
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [rotatedToken, setRotatedToken] = useState<string | null>(null);
+  const [rotating, setRotating] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
+
+  async function rotate() {
+    if (
+      rotating ||
+      !window.confirm(
+        `Rotate the token for ${bot.name}? The old token stops working immediately.`
+      )
+    )
+      return;
+    setRotating(true);
+    try {
+      const { apiToken } = await rotateToken({ botId: bot._id });
+      setRotatedToken(apiToken);
+    } catch {
+      /* row keeps its old preview */
+    } finally {
+      setRotating(false);
+    }
+  }
+
+  async function remove() {
+    if (
+      deleting ||
+      !window.confirm(
+        `Delete ${bot.name}? It will be removed from every channel and its token disabled. This cannot be undone.`
+      )
+    )
+      return;
+    setDeleting(true);
+    try {
+      await deleteBot({ botId: bot._id });
+    } catch {
+      setDeleting(false);
+    }
+  }
 
   const inChannelIds = new Set(bot.channels.map((c) => c.channelId));
   const addable = installableChannels(channels).filter(
@@ -184,6 +227,27 @@ function BotRow({
           <span className="bot-row-name">{bot.name}</span>
           <span className="bot-tag">BOT</span>
           {bot.mine && <span className="bot-token-preview">{bot.tokenPreview}</span>}
+          {bot.mine && (
+            <span className="bot-row-actions">
+              <button
+                className="bot-action"
+                disabled={rotating}
+                title="Invalidate the current token and get a new one"
+                onClick={() => void rotate()}
+              >
+                {rotating ? "Rotating…" : "Rotate token"}
+              </button>
+              <button
+                className="bot-action danger"
+                disabled={deleting}
+                title="Remove from all channels and disable its token"
+                onClick={() => void remove()}
+              >
+                <TrashIcon />
+                <span>{deleting ? "Deleting…" : "Delete"}</span>
+              </button>
+            </span>
+          )}
         </div>
         {bot.description && (
           <div className="bot-row-desc">{bot.description}</div>
@@ -250,7 +314,127 @@ function BotRow({
             )}
           </div>
         </div>
+        {bot.mine && <WebhookLine bot={bot} />}
       </div>
+
+      {rotatedToken && (
+        <Modal
+          title="New API token"
+          onClose={() => setRotatedToken(null)}
+        >
+          <p className="modal-sub">
+            The old token stopped working the moment you rotated. This one is
+            shown <strong>only once</strong> — copy it now.
+          </p>
+          <div className="token-row">
+            <input
+              className="input token-input"
+              readOnly
+              value={rotatedToken}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <CopyButton text={rotatedToken} />
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Webhook URL (editable in place) + last delivery status for a bot I own.
+ * We POST every new message in the bot's channels to this URL; the status
+ * shows whether the most recent delivery landed.
+ */
+function WebhookLine({ bot }: { bot: WorkspaceBot }) {
+  const setWebhook = useMutation(api.bots.setWebhook);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    const clean = draft.trim();
+    try {
+      await setWebhook({
+        botId: bot._id,
+        webhookUrl: clean || undefined,
+      });
+      setEditing(false);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save");
+    }
+  }
+
+  if (editing) {
+    return (
+      <div className="bot-hook-line">
+        <span className="bot-hook-label">Webhook</span>
+        <input
+          className="input bot-hook-input"
+          placeholder="https:// — we POST new messages here (empty to remove)"
+          value={draft}
+          autoFocus
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void save();
+            else if (e.key === "Escape") setEditing(false);
+          }}
+        />
+        <button className="btn btn-sm" onClick={() => void save()}>
+          Save
+        </button>
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={() => {
+            setEditing(false);
+            setError(null);
+          }}
+        >
+          Cancel
+        </button>
+        {error && <span className="form-error">{error}</span>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="bot-hook-line">
+      <span className="bot-hook-label">Webhook</span>
+      {bot.webhookUrl ? (
+        <span className="bot-hook-url" title={bot.webhookUrl}>
+          {bot.webhookUrl}
+        </span>
+      ) : (
+        <span className="bot-hook-none">none</span>
+      )}
+      <button
+        className="icon-btn"
+        title={bot.webhookUrl ? "Edit webhook URL" : "Add a webhook URL"}
+        onClick={() => {
+          setDraft(bot.webhookUrl ?? "");
+          setEditing(true);
+        }}
+      >
+        <PencilIcon />
+      </button>
+      {bot.webhookUrl && bot.lastWebhookAt !== null && (
+        <span
+          className={`bot-hook-status ${
+            bot.lastWebhookStatus === "ok" ? "ok" : "failed"
+          }`}
+          title={`Last delivery ${
+            bot.lastWebhookStatus === "ok" ? "succeeded" : "failed"
+          } at ${shortTime(bot.lastWebhookAt)}`}
+        >
+          <span className="bot-hook-dot" aria-hidden="true" />
+          {bot.lastWebhookStatus === "ok" ? "delivered" : "failed"} ·{" "}
+          {shortTime(bot.lastWebhookAt)}
+        </span>
+      )}
+      {bot.webhookUrl && bot.lastWebhookAt === null && (
+        <span className="bot-hook-status idle">no deliveries yet</span>
+      )}
     </div>
   );
 }
@@ -262,6 +446,7 @@ type CreatedBot = {
   apiToken: string;
   name: string;
   emoji: string;
+  installedChannel: { channelId: Id<"channels">; name: string } | null;
 };
 
 function CreateBotModal({
@@ -274,10 +459,14 @@ function CreateBotModal({
   onClose: () => void;
 }) {
   const createBot = useMutation(api.bots.create);
+  const eligible = useMemo(() => installableChannels(channels), [channels]);
   const [name, setName] = useState("");
   const [emoji, setEmoji] = useState(DEFAULT_BOT_EMOJI);
   const [description, setDescription] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
+  const [installChannel, setInstallChannel] = useState<string>(
+    eligible.find((c) => c.name === "general")?._id ?? eligible[0]?._id ?? ""
+  );
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -294,12 +483,16 @@ function CreateBotModal({
         avatarEmoji: emoji,
         description: description.trim() || undefined,
         webhookUrl: webhookUrl.trim() || undefined,
+        channelId: installChannel
+          ? (installChannel as Id<"channels">)
+          : undefined,
       });
       setCreated({
         botId: result.botId,
         apiToken: result.apiToken,
         name: name.trim(),
         emoji,
+        installedChannel: result.installedChannel,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create bot");
@@ -365,6 +558,22 @@ function CreateBotModal({
             disabled={!!created}
             onChange={(e) => setDescription(e.target.value)}
           />
+          <label className="field-label" htmlFor="bot-channel">
+            Install to channel
+          </label>
+          <select
+            id="bot-channel"
+            className="input"
+            value={installChannel}
+            disabled={!!created}
+            onChange={(e) => setInstallChannel(e.target.value)}
+          >
+            {eligible.map((c) => (
+              <option key={c._id} value={c._id}>
+                #{c.name}
+              </option>
+            ))}
+          </select>
           <label className="field-label" htmlFor="bot-hook">
             Webhook URL <span className="muted">(optional)</span>
           </label>
@@ -381,7 +590,9 @@ function CreateBotModal({
             <div className="bot-created-note">
               <CheckIcon />
               <span>
-                Created — invite it to channels from the list, like a person.
+                {created.installedChannel
+                  ? `Created and installed — the snippet is ready to run as-is.`
+                  : "Created — invite it to channels from the list, like a person."}
               </span>
             </div>
           ) : (
@@ -439,7 +650,10 @@ function BotResult({
   const navigate = useNavigate();
   const eligible = useMemo(() => installableChannels(channels), [channels]);
   const [testChannel, setTestChannel] = useState<string>(
-    eligible.find((c) => c.name === "general")?._id ?? eligible[0]?._id ?? ""
+    created.installedChannel?.channelId ??
+      eligible.find((c) => c.name === "general")?._id ??
+      eligible[0]?._id ??
+      ""
   );
   const [testState, setTestState] = useState<
     "idle" | "sending" | "sent" | "failed"
@@ -485,6 +699,15 @@ function BotResult({
 
   return (
     <div className="bot-result">
+      {created.installedChannel && (
+        <div className="bot-installed-chip" title="The bot can post here right now">
+          <CheckIcon size={13} />
+          <span>
+            Installed to <strong>#{created.installedChannel.name}</strong> —
+            the curl below works as-is
+          </span>
+        </div>
+      )}
       <div className="bot-result-section">
         <div className="bot-result-label">
           API token{" "}

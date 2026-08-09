@@ -88,6 +88,7 @@ async function enrich(
       fileId: deleted ? undefined : m.fileId,
       fileName: deleted ? undefined : m.fileName,
       fileType: deleted ? undefined : m.fileType,
+      fileSize: deleted ? undefined : m.fileSize,
       fileUrl:
         !deleted && m.fileId ? await ctx.storage.getUrl(m.fileId) : null,
     });
@@ -162,7 +163,7 @@ export const search = query({
     for (const channel of channels) {
       const cm = await getChannelMembership(ctx, channel._id, user._id);
       const ok =
-        channel.kind === "channel"
+        channel.kind === "channel" || channel.kind === "external"
           ? membership.role !== "guest" || cm !== null
           : cm !== null;
       if (ok) visible.set(channel._id, channel);
@@ -220,10 +221,11 @@ export const send = mutation({
     fileId: v.optional(v.id("_storage")),
     fileName: v.optional(v.string()),
     fileType: v.optional(v.string()),
+    fileSize: v.optional(v.number()),
   },
   handler: async (
     ctx,
-    { channelId, text, parentId, fileId, fileName, fileType }
+    { channelId, text, parentId, fileId, fileName, fileType, fileSize }
   ) => {
     const { user, channelMembership } = await requireChannelAccess(
       ctx,
@@ -249,6 +251,7 @@ export const send = mutation({
       fileId,
       fileName,
       fileType,
+      fileSize,
     });
 
     if (rootId) {

@@ -19,17 +19,20 @@ export default function InvitePage() {
   if (preview === undefined) return <FullScreenLoader />;
 
   if (preview === null) {
+    // Deliberately the same page for revoked, replaced, and mistyped tokens —
+    // it never confirms whether a workspace or chat exists behind the link.
     return (
       <div className="invite-screen">
         <div className="invite-card">
           <SparkMark size={44} />
-          <h1>This invite isn&rsquo;t valid</h1>
+          <h1>This invite link isn&rsquo;t valid</h1>
           <p className="invite-sub">
-            The link may have been revoked, or it was copied incorrectly. Ask
-            the person who invited you for a fresh link.
+            The link may have been revoked or replaced with a new one, or it
+            was copied incorrectly. Ask the person who invited you for a fresh
+            link — if you already joined, your access still works.
           </p>
           <a className="btn" href={import.meta.env.BASE_URL}>
-            Go to Spark Chat
+            Go to your workspace
           </a>
         </div>
       </div>

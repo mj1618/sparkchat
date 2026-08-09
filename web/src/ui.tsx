@@ -348,6 +348,69 @@ export function CopyIcon() {
   );
 }
 
+export function DownloadIcon({ size = 15 }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M8 2.5v7.3M4.8 6.8 8 10l3.2-3.2" />
+      <path d="M2.8 12.9h10.4" />
+    </I>
+  );
+}
+
+/** Circular arrows — regenerate / rotate a link. */
+export function RefreshIcon({ size = 14 }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M13.2 6.4A5.5 5.5 0 0 0 3.6 4.6L2.6 5.8M2.8 9.6a5.5 5.5 0 0 0 9.6 1.8l1-1.2" />
+      <path d="M2.5 2.8v3h3M13.5 13.2v-3h-3" />
+    </I>
+  );
+}
+
+/* ---------- File helpers ---------- */
+
+/** "2.4 MB" style human size for attachment cards. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+/** Short uppercase kind label ("PDF", "PNG", "ZIP"…) from name/mime. */
+export function fileKindLabel(name?: string | null, type?: string | null): string {
+  const ext = name?.includes(".") ? name.split(".").pop() : null;
+  if (ext && ext.length <= 4) return ext.toUpperCase();
+  if (type) {
+    const sub = type.split("/")[1] ?? "";
+    if (sub && sub.length <= 4) return sub.toUpperCase();
+    if (type.startsWith("image/")) return "IMG";
+    if (type.startsWith("video/")) return "VIDEO";
+    if (type.startsWith("audio/")) return "AUDIO";
+    if (type.startsWith("text/")) return "TXT";
+  }
+  return "FILE";
+}
+
+/** Text-ish files get a small inline preview in the message list. */
+export function isTextLike(type?: string | null, name?: string | null): boolean {
+  if (type) {
+    if (type.startsWith("text/")) return true;
+    if (
+      ["application/json", "application/xml", "application/x-yaml"].includes(
+        type
+      )
+    )
+      return true;
+  }
+  const ext = name?.includes(".") ? name.split(".").pop()?.toLowerCase() : null;
+  return (
+    !!ext &&
+    ["txt", "md", "csv", "json", "log", "yaml", "yml", "xml"].includes(ext)
+  );
+}
+
 /* ---------- Time helpers ---------- */
 
 export function shortTime(ts: number): string {

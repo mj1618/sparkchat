@@ -56,9 +56,11 @@ export async function getChannelMembership(
 
 /**
  * Throw unless the current user can read/post in the channel.
- * - kind "channel" (public): any non-guest workspace member; guests need a
- *   channelMembers row.
- * - private / dm / external: channelMembers row required.
+ * - kind "channel" (public) and "external": any non-guest workspace member;
+ *   guests need a channelMembers row. (External chats behave like public
+ *   channels for the host team — any teammate can open and join them — while
+ *   guests are pinned to exactly the channels they were invited to.)
+ * - private / dm: channelMembers row required.
  */
 export async function requireChannelAccess(
   ctx: Ctx,
@@ -79,7 +81,7 @@ export async function requireChannelAccess(
   );
   if (!membership) throw new Error("Not a member of this workspace");
   const channelMembership = await getChannelMembership(ctx, channelId, user._id);
-  if (channel.kind === "channel") {
+  if (channel.kind === "channel" || channel.kind === "external") {
     if (membership.role === "guest" && !channelMembership)
       throw new Error("No access to this channel");
   } else {

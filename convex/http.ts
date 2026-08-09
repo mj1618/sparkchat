@@ -212,6 +212,21 @@ http.route({
   }),
 });
 
+/**
+ * POST /webhook-sink — internal test receiver for outbound bot webhooks.
+ * Records the received payload (progress table, piece "webhook-test") so an
+ * end-to-end test can point a bot's webhookUrl here and verify delivery.
+ */
+http.route({
+  path: "/webhook-sink",
+  method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    const payload = await req.text();
+    await ctx.runMutation(internal.bots.sinkRecord, { payload });
+    return new Response(JSON.stringify({ ok: true }), { headers: JSON_CORS });
+  }),
+});
+
 // ---------------------------------------------------------------------------
 // MCP server (streamable HTTP, JSON-RPC 2.0 over single POST responses).
 // Connect with: claude mcp add --transport http spark-chat \

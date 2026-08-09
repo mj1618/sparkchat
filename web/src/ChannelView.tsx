@@ -15,8 +15,10 @@ import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import {
   Avatar,
+  CheckIcon,
   CloseIcon,
   CopyIcon,
+  DownloadIcon,
   EmojiPlusIcon,
   GlobeIcon,
   HashIcon,
@@ -27,10 +29,14 @@ import {
   PencilIcon,
   PeopleIcon,
   PlusIcon,
+  RefreshIcon,
   SendIcon,
   ThreadIcon,
   TrashIcon,
   dayLabel,
+  fileKindLabel,
+  formatBytes,
+  isTextLike,
   shortTime,
 } from "./ui";
 import { renderMarkdown } from "./markdown";
@@ -46,12 +52,10 @@ const GROUP_WINDOW_MS = 5 * 60 * 1000;
 export default function ChannelView({
   channelId,
   summary,
-  workspaceMemberCount,
   canManage = true,
 }: {
   channelId: Id<"channels">;
   summary: ChannelSummary | undefined;
-  workspaceMemberCount: number;
   /** false for guests — hides topic editing */
   canManage?: boolean;
 }) {
@@ -66,16 +70,22 @@ export default function ChannelView({
   const name = isDm ? dmUser?.name ?? "" : info?.name ?? summary?.name ?? "";
   const kind = info?.kind ?? summary?.kind ?? "channel";
   const isExternal = kind === "external";
-  const memberCount =
-    kind === "channel" ? workspaceMemberCount : info?.memberCount ?? null;
+  // Single source of truth: channels.get counts exactly who the members
+  // popover lists (bots included), so the two can never disagree.
+  const memberCount = info?.memberCount ?? null;
   const composerTarget = isDm ? name : `#${name}`;
 
-  // External chats surface the client's people right in the header.
+  // External chats surface the *other side's* people right in the header —
+  // the host team sees the client's faces, a guest sees the host team's.
   const extMembers = useQuery(
     api.channels.members,
     isExternal ? { channelId } : "skip"
   );
-  const externalPeople = (extMembers ?? []).filter((m) => m.external);
+  const externalPeople = (extMembers ?? []).filter((m) => m.badge !== null);
+  const externalStackTitle =
+    externalPeople.length > 0
+      ? `${externalPeople[0].badge}: ${externalPeople.map((m) => m.name).join(", ")}`
+      : "";
 
   return (
     <main className="main">
@@ -120,10 +130,7 @@ export default function ChannelView({
           {!isDm && memberCount !== null && (
             <div className="ch-members-wrap">
               {isExternal && externalPeople.length > 0 && (
-                <div
-                  className="avatar-stack"
-                  title={`External: ${externalPeople.map((m) => m.name).join(", ")}`}
-                >
+                <div className="avatar-stack" title={externalStackTitle}>
                   {externalPeople.slice(0, 5).map((m) => (
                     <Avatar
                       key={m.userId}
@@ -149,6 +156,7 @@ export default function ChannelView({
                   <span>Share link</span>
                 </button>
               )}
+              <CopyChannelIdButton channelId={channelId} />
               <button
                 className={`ch-members${membersOpen ? " open" : ""}`}
                 title="View members"
@@ -211,7 +219,9 @@ export default function ChannelView({
 
 /**
  * Copyable share link for an external chat. The backend hands back the same
- * stable token every time, so this is safe to reopen whenever.
+ * stable token every time, so this is safe to reopen whenever. "Regenerate"
+ * revokes the old token (new joins stop) and mints a fresh link — people who
+ * already joined keep their access.
  */
 function ShareLinkModal({
   workspaceId,
@@ -225,8 +235,12 @@ function ShareLinkModal({
   onClose: () => void;
 }) {
   const createInvite = useMutation(api.invites.create);
+  const regenerateInvite = useMutation(api.invites.regenerate);
   const [link, setLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [confirmRegen, setConfirmRegen] = useState(false);
+  const [regenerated, setRegenerated] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -254,6 +268,24 @@ function ShareLinkModal({
     }
   }
 
+  async function regenerate() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const token = await regenerateInvite({ workspaceId, channelId });
+      setLink(
+        `${window.location.origin}${import.meta.env.BASE_URL}invite/${token}`
+      );
+      setRegenerated(true);
+      setConfirmRegen(false);
+      setCopied(false);
+    } catch {
+      /* keep the old link on screen */
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Modal title={`Share #${channelName}`} onClose={onClose}>
       <p className="modal-sub">
@@ -273,11 +305,77 @@ function ShareLinkModal({
           <span>{copied ? "Copied" : "Copy"}</span>
         </button>
       </div>
+      {regenerated && (
+        <p className="regen-done" role="status">
+          <CheckIcon size={13} />
+          <span>New link created — the old link no longer works.</span>
+        </p>
+      )}
+      <div className="regen-row">
+        {confirmRegen ? (
+          <>
+            <span className="regen-warn">
+              The current link stops working. People already in the chat keep
+              access.
+            </span>
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => setConfirmRegen(false)}
+              disabled={busy}
+            >
+              Keep it
+            </button>
+            <button
+              className="btn btn-sm btn-danger"
+              onClick={() => void regenerate()}
+              disabled={busy}
+            >
+              {busy ? "Regenerating…" : "Regenerate"}
+            </button>
+          </>
+        ) : (
+          <button
+            className="btn-regen"
+            onClick={() => setConfirmRegen(true)}
+            disabled={!link}
+            title="Revoke this link and create a new one"
+          >
+            <RefreshIcon />
+            <span>Regenerate link</span>
+          </button>
+        )}
+      </div>
     </Modal>
   );
 }
 
 /* ================= Channel header extras ================= */
+
+/**
+ * Copy this channel's ID — what bots post to. Lives in the header so the ID
+ * is findable long after the create-bot modal is gone.
+ */
+function CopyChannelIdButton({ channelId }: { channelId: Id<"channels"> }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      className="icon-btn ch-copy-id"
+      title="Copy channel ID (for bots and the API)"
+      aria-label="Copy channel ID"
+      onClick={() => {
+        navigator.clipboard
+          .writeText(channelId)
+          .then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          })
+          .catch(() => {});
+      }}
+    >
+      {copied ? <CheckIcon size={13} /> : <CopyIcon />}
+    </button>
+  );
+}
 
 function TopicControl({
   channelId,
@@ -360,7 +458,23 @@ function MembersPopover({
   onClose: () => void;
 }) {
   const members = useQuery(api.channels.members, { channelId });
+  const removeGuest = useMutation(api.channels.removeGuest);
+  const [confirmRemove, setConfirmRemove] = useState<Id<"users"> | null>(null);
+  const [removing, setRemoving] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+
+  async function doRemove(userId: Id<"users">) {
+    if (removing) return;
+    setRemoving(true);
+    try {
+      await removeGuest({ channelId, userId });
+      setConfirmRemove(null);
+    } catch {
+      /* row stays; server said no */
+    } finally {
+      setRemoving(false);
+    }
+  }
 
   useEffect(() => {
     function onDown(e: MouseEvent) {
@@ -412,11 +526,48 @@ function MembersPopover({
                   title={m.online ? "Active now" : "Away"}
                 />
               )}
-              {m.external ? (
-                <span className="ext-tag">External</span>
+              {m.badge ? (
+                <span
+                  className="ext-tag"
+                  title={
+                    m.external
+                      ? "Outside your workspace — sees only this chat"
+                      : `Member of ${m.badge}`
+                  }
+                >
+                  {m.badge}
+                </span>
               ) : m.role === "owner" ? (
                 <span className="members-pop-role">{m.role}</span>
               ) : null}
+              {m.removable &&
+                (confirmRemove === m.userId ? (
+                  <span className="members-pop-confirm">
+                    <button
+                      className="btn btn-sm btn-danger"
+                      disabled={removing}
+                      onClick={() => void doRemove(m.userId)}
+                    >
+                      {removing ? "Removing…" : "Remove"}
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      disabled={removing}
+                      onClick={() => setConfirmRemove(null)}
+                    >
+                      Keep
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    className="icon-btn danger members-pop-remove"
+                    title={`Remove ${m.name} from this chat`}
+                    aria-label={`Remove ${m.name} from this chat`}
+                    onClick={() => setConfirmRemove(m.userId)}
+                  >
+                    <CloseIcon />
+                  </button>
+                ))}
             </div>
           ))
         )}
@@ -732,34 +883,51 @@ export function MessageRow({
             )}
             {m.fileUrl &&
               (isImage ? (
-                <a
-                  className="msg-img-link"
-                  href={m.fileUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  <img
-                    className="msg-img"
-                    src={m.fileUrl}
-                    alt={m.fileName ?? "attachment"}
-                    loading="lazy"
-                  />
-                </a>
+                <div className="msg-img-wrap">
+                  <a
+                    className="msg-img-link"
+                    href={m.fileUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    <img
+                      className="msg-img"
+                      src={m.fileUrl}
+                      alt={m.fileName ?? "attachment"}
+                      loading="lazy"
+                    />
+                  </a>
+                  {(m.fileName || m.fileSize !== undefined) && (
+                    <span className="msg-img-caption">
+                      <span className="msg-img-caption-name">
+                        {m.fileName ?? "Image"}
+                      </span>
+                      {m.fileSize !== undefined && (
+                        <span className="msg-img-caption-size">
+                          {formatBytes(m.fileSize)}
+                        </span>
+                      )}
+                      <a
+                        className="icon-btn msg-img-dl"
+                        href={m.fileUrl}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        download={m.fileName ?? true}
+                        title="Download"
+                        aria-label="Download image"
+                      >
+                        <DownloadIcon size={13} />
+                      </a>
+                    </span>
+                  )}
+                </div>
               ) : (
-                <a
-                  className="msg-file"
-                  href={m.fileUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  download={m.fileName ?? true}
-                >
-                  <span className="msg-file-icon">
-                    <PaperclipIcon />
-                  </span>
-                  <span className="msg-file-name">
-                    {m.fileName ?? "Attachment"}
-                  </span>
-                </a>
+                <FileCard
+                  url={m.fileUrl}
+                  name={m.fileName ?? "Attachment"}
+                  type={m.fileType ?? null}
+                  size={m.fileSize}
+                />
               ))}
             {m.reactions.length > 0 && (
               <div className="react-row">
@@ -842,6 +1010,86 @@ export function MessageRow({
             </button>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+/* ================= Attachment card ================= */
+
+const TEXT_PREVIEW_MAX_BYTES = 100_000;
+const TEXT_PREVIEW_MAX_CHARS = 1200;
+
+/**
+ * Non-image attachment: kind tile + name + size with a download affordance.
+ * Small text-ish files (txt/md/csv/json/…) get an inline snippet preview.
+ */
+function FileCard({
+  url,
+  name,
+  type,
+  size,
+}: {
+  url: string;
+  name: string;
+  type: string | null;
+  size?: number;
+}) {
+  const textish =
+    isTextLike(type, name) &&
+    (size === undefined || size <= TEXT_PREVIEW_MAX_BYTES);
+  const [preview, setPreview] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!textish) return;
+    let cancelled = false;
+    fetch(url)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error("fetch"))))
+      .then((t) => {
+        if (!cancelled && t.trim())
+          setPreview(t.slice(0, TEXT_PREVIEW_MAX_CHARS + 1));
+      })
+      .catch(() => {
+        /* no preview — the card still works */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, textish]);
+
+  const sub = [fileKindLabel(name, type), size !== undefined ? formatBytes(size) : null]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div className="file-card">
+      <div className="file-card-row">
+        <span className="file-card-kind" aria-hidden="true">
+          {fileKindLabel(name, type)}
+        </span>
+        <span className="file-card-meta">
+          <span className="file-card-name" title={name}>
+            {name}
+          </span>
+          <span className="file-card-sub">{sub}</span>
+        </span>
+        <a
+          className="icon-btn file-card-dl"
+          href={url}
+          target="_blank"
+          rel="noreferrer noopener"
+          download={name}
+          title="Download"
+          aria-label={`Download ${name}`}
+        >
+          <DownloadIcon />
+        </a>
+      </div>
+      {preview !== null && (
+        <pre className="file-card-preview">
+          {preview.slice(0, TEXT_PREVIEW_MAX_CHARS)}
+          {preview.length > TEXT_PREVIEW_MAX_CHARS ? "…" : ""}
+        </pre>
       )}
     </div>
   );
@@ -960,6 +1208,12 @@ function TypingLine({ channelId }: { channelId: Id<"channels"> }) {
 
 /* ================= Composer ================= */
 
+type PendingFile = {
+  file: File;
+  previewUrl: string | null; // object URL for image thumbnails
+  status: "uploading" | "ready" | "error";
+};
+
 function Composer({
   channelId,
   parentId,
@@ -979,11 +1233,17 @@ function Composer({
   const generateUploadUrl = useMutation(api.files.generateUploadUrl);
 
   const [text, setText] = useState("");
-  const [uploading, setUploading] = useState(false);
+  const [pending, setPending] = useState<PendingFile | null>(null);
+  const [sending, setSending] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const lastTypingRef = useRef(0);
   const typedRef = useRef(false);
+  // Upload runs in the background the moment a file is picked; Enter awaits it.
+  const uploadRef = useRef<{
+    controller: AbortController;
+    promise: Promise<Id<"_storage">>;
+  } | null>(null);
 
   // Clear my typing indicator when leaving the channel mid-draft.
   useEffect(() => {
@@ -991,6 +1251,17 @@ function Composer({
       if (typedRef.current) typingClear({ channelId }).catch(() => {});
     };
   }, [channelId, typingClear]);
+
+  // Don't leak object URLs when the composer unmounts mid-draft.
+  useEffect(() => {
+    return () => {
+      uploadRef.current?.controller.abort();
+      setPending((p) => {
+        if (p?.previewUrl) URL.revokeObjectURL(p.previewUrl);
+        return null;
+      });
+    };
+  }, [channelId]);
 
   function autosize() {
     const el = taRef.current;
@@ -1017,18 +1288,98 @@ function Composer({
     }
   }
 
+  function clearPending() {
+    uploadRef.current?.controller.abort();
+    uploadRef.current = null;
+    setPending((p) => {
+      if (p?.previewUrl) URL.revokeObjectURL(p.previewUrl);
+      return null;
+    });
+  }
+
+  function startUpload(file: File, previewUrl: string | null) {
+    const controller = new AbortController();
+    setPending({ file, previewUrl, status: "uploading" });
+    const promise = (async () => {
+      const url = await generateUploadUrl();
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+      const { storageId } = (await res.json()) as {
+        storageId: Id<"_storage">;
+      };
+      return storageId;
+    })();
+    uploadRef.current = { controller, promise };
+    promise
+      .then(() => {
+        if (uploadRef.current?.controller === controller)
+          setPending((p) => (p ? { ...p, status: "ready" } : p));
+      })
+      .catch(() => {
+        if (uploadRef.current?.controller === controller)
+          setPending((p) => (p ? { ...p, status: "error" } : p));
+      });
+  }
+
+  function onFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || sending) return;
+    clearPending(); // picking again replaces the previous attachment
+    const previewUrl = file.type.startsWith("image/")
+      ? URL.createObjectURL(file)
+      : null;
+    startUpload(file, previewUrl);
+    // Keep the caret in the message box so a caption can be typed right away.
+    taRef.current?.focus();
+  }
+
   async function doSend() {
     const t = text.trim();
-    if (!t || uploading) return;
-    setText("");
-    typedRef.current = false;
-    lastTypingRef.current = 0;
-    requestAnimationFrame(autosize);
+    const attachment = pending;
+    const upload = uploadRef.current;
+    if (sending) return;
+    if (!t && (!attachment || attachment.status === "error")) return;
+    if (attachment && attachment.status === "error") return; // retry or remove first
+    setSending(true);
     try {
-      await send({ channelId, text: t, parentId });
+      let fileId: Id<"_storage"> | undefined;
+      if (attachment && upload) {
+        // Still uploading? Wait for it — nothing typed is ever dropped.
+        fileId = await upload.promise;
+      }
+      await send({
+        channelId,
+        text: t,
+        parentId,
+        fileId,
+        fileName: attachment?.file.name,
+        fileType: attachment
+          ? attachment.file.type || "application/octet-stream"
+          : undefined,
+        fileSize: attachment?.file.size,
+      });
+      setText("");
+      typedRef.current = false;
+      lastTypingRef.current = 0;
+      if (attachment) {
+        if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+        uploadRef.current = null;
+        setPending(null);
+      }
+      requestAnimationFrame(autosize);
       onSent?.();
     } catch {
-      setText(t);
+      // Send (or upload) failed — text and attachment chip stay put.
+      setPending((p) => (p && p.status === "uploading" ? { ...p, status: "error" } : p));
+    } finally {
+      setSending(false);
+      taRef.current?.focus();
     }
   }
 
@@ -1039,50 +1390,65 @@ function Composer({
     }
   }
 
-  async function onFile(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || uploading) return;
-    setUploading(true);
-    try {
-      const url = await generateUploadUrl();
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": file.type || "application/octet-stream" },
-        body: file,
-      });
-      const { storageId } = (await res.json()) as {
-        storageId: Id<"_storage">;
-      };
-      const caption = text.trim();
-      setText("");
-      requestAnimationFrame(autosize);
-      await send({
-        channelId,
-        text: caption,
-        parentId,
-        fileId: storageId,
-        fileName: file.name,
-        fileType: file.type || "application/octet-stream",
-      });
-      onSent?.();
-    } catch {
-      /* upload failed — leave draft as-is */
-    } finally {
-      setUploading(false);
-    }
-  }
-
-  const canSend = text.trim().length > 0 && !uploading;
+  const canSend =
+    !sending &&
+    (text.trim().length > 0 || (pending !== null && pending.status !== "error"));
 
   return (
     <div className={`composer${compact ? " compact" : ""}`}>
       <div className="composer-box">
+        {pending && (
+          <div className="attach-chip" data-status={pending.status}>
+            {pending.previewUrl ? (
+              <img
+                className="attach-chip-thumb"
+                src={pending.previewUrl}
+                alt=""
+              />
+            ) : (
+              <span className="attach-chip-kind">
+                {fileKindLabel(pending.file.name, pending.file.type)}
+              </span>
+            )}
+            <span className="attach-chip-meta">
+              <span className="attach-chip-name" title={pending.file.name}>
+                {pending.file.name}
+              </span>
+              <span className="attach-chip-sub">
+                {pending.status === "uploading"
+                  ? `Uploading… ${formatBytes(pending.file.size)}`
+                  : pending.status === "error"
+                    ? "Upload failed"
+                    : formatBytes(pending.file.size)}
+              </span>
+            </span>
+            {pending.status === "uploading" && (
+              <span className="spinner spinner-xs" aria-label="Uploading" />
+            )}
+            {pending.status === "error" && (
+              <button
+                className="attach-chip-retry"
+                onClick={() => startUpload(pending.file, pending.previewUrl)}
+              >
+                Retry
+              </button>
+            )}
+            <button
+              className="icon-btn attach-chip-x"
+              title="Remove attachment"
+              aria-label="Remove attachment"
+              onClick={clearPending}
+              disabled={sending}
+            >
+              <CloseIcon />
+            </button>
+          </div>
+        )}
         <textarea
           ref={taRef}
           className="composer-input"
           rows={1}
-          placeholder={placeholder}
+          placeholder={pending ? "Add a caption (optional)" : placeholder}
           value={text}
           onChange={onChange}
           onKeyDown={onKeyDown}
@@ -1091,16 +1457,16 @@ function Composer({
           <button
             className="icon-btn"
             title="Attach a file"
-            disabled={uploading}
+            disabled={sending}
             onClick={() => fileRef.current?.click()}
           >
-            {uploading ? <span className="spinner spinner-xs" /> : <PaperclipIcon />}
+            <PaperclipIcon />
           </button>
           <input
             ref={fileRef}
             type="file"
             className="visually-hidden"
-            onChange={(e) => void onFile(e)}
+            onChange={onFile}
             tabIndex={-1}
           />
           <button
@@ -1109,7 +1475,7 @@ function Composer({
             disabled={!canSend}
             onClick={() => void doSend()}
           >
-            <SendIcon />
+            {sending ? <span className="spinner spinner-xs" /> : <SendIcon />}
           </button>
         </div>
       </div>

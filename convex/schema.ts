@@ -71,6 +71,7 @@ export default defineSchema({
     fileId: v.optional(v.id("_storage")),
     fileName: v.optional(v.string()),
     fileType: v.optional(v.string()),
+    fileSize: v.optional(v.number()), // bytes, for attachment cards
     system: v.optional(v.boolean()), // "X joined" etc.
   })
     .index("by_channel", ["channelId"])
@@ -118,6 +119,8 @@ export default defineSchema({
     description: v.optional(v.string()),
     avatarEmoji: v.optional(v.string()),
     webhookUrl: v.optional(v.string()), // outbound: we POST events here
+    lastWebhookStatus: v.optional(v.string()), // "ok" | "failed" — last delivery
+    lastWebhookAt: v.optional(v.number()), // timestamp of last delivery attempt
     apiToken: v.string(), // inbound: bot authenticates with this token
     createdBy: v.id("users"),
     isPublic: v.optional(v.boolean()), // listed in the bot directory

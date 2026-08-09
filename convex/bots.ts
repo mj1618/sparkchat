@@ -37,9 +37,50 @@ function publicBot(bot: Doc<"bots">) {
     description: bot.description,
     avatarEmoji: bot.avatarEmoji,
     webhookUrl: bot.webhookUrl,
+    lastWebhookStatus: bot.lastWebhookStatus ?? null,
+    lastWebhookAt: bot.lastWebhookAt ?? null,
     tokenPreview: "spark_…" + bot.apiToken.slice(-4),
     createdBy: bot.createdBy,
   };
+}
+
+/**
+ * Add a bot's user to a channel (and its workspace, role "bot") plus a system
+ * message — the shared guts of installToChannel and create-with-channel.
+ * Returns false when the bot was already installed there.
+ */
+async function installBot(
+  ctx: MutationCtx,
+  bot: Doc<"bots">,
+  channel: Doc<"channels">,
+  installer: Doc<"users">
+): Promise<boolean> {
+  const wsMembership = await getWorkspaceMembership(
+    ctx,
+    channel.workspaceId,
+    bot.userId
+  );
+  if (!wsMembership) {
+    await ctx.db.insert("members", {
+      workspaceId: channel.workspaceId,
+      userId: bot.userId,
+      role: "bot",
+    });
+  }
+  const cm = await getChannelMembership(ctx, channel._id, bot.userId);
+  if (cm) return false; // already there
+  await ctx.db.insert("channelMembers", {
+    channelId: channel._id,
+    userId: bot.userId,
+    lastReadTime: Date.now(),
+  });
+  await ctx.db.insert("messages", {
+    channelId: channel._id,
+    authorId: bot.userId,
+    text: `${bot.avatarEmoji ?? "🤖"} ${bot.name} was added by ${installer.name}`,
+    system: true,
+  });
+  return true;
 }
 
 async function requireOwnedBot(
@@ -57,6 +98,8 @@ async function requireOwnedBot(
 /**
  * Create a bot: a user row (isBot) plus a bots row holding the API token.
  * The full token is returned ONCE here — afterwards only a preview is shown.
+ * When channelId is given, the bot is installed there immediately so the
+ * curl snippet shown after creation works verbatim.
  */
 export const create = mutation({
   args: {
@@ -64,13 +107,32 @@ export const create = mutation({
     description: v.optional(v.string()),
     avatarEmoji: v.optional(v.string()),
     webhookUrl: v.optional(v.string()),
+    channelId: v.optional(v.id("channels")),
   },
-  handler: async (ctx, { name, description, avatarEmoji, webhookUrl }) => {
+  handler: async (
+    ctx,
+    { name, description, avatarEmoji, webhookUrl, channelId }
+  ) => {
     const user = await requireUser(ctx);
     const trimmed = name.trim();
     if (!trimmed) throw new Error("Bot name is required");
     if (webhookUrl && !/^https?:\/\//.test(webhookUrl))
       throw new Error("Webhook URL must start with http:// or https://");
+
+    // Validate the install target BEFORE creating anything.
+    let target: Doc<"channels"> | null = null;
+    if (channelId) {
+      const { channel, membership } = await requireChannelAccess(
+        ctx,
+        channelId
+      );
+      if (membership.role === "guest")
+        throw new Error("Guests cannot install bots");
+      if (channel.kind === "dm")
+        throw new Error("Bots cannot join DMs");
+      target = channel;
+    }
+
     const botUserId = await ctx.db.insert("users", {
       tokenIdentifier: `bot|${crypto.randomUUID()}`,
       name: trimmed,
@@ -86,7 +148,17 @@ export const create = mutation({
       apiToken,
       createdBy: user._id,
     });
-    return { botId, apiToken };
+
+    let installedChannel: { channelId: Id<"channels">; name: string } | null =
+      null;
+    if (target) {
+      const bot = await ctx.db.get(botId);
+      if (bot) {
+        await installBot(ctx, bot, target, user);
+        installedChannel = { channelId: target._id, name: target.name };
+      }
+    }
+    return { botId, apiToken, installedChannel };
   },
 });
 
@@ -225,35 +297,34 @@ export const installToChannel = mutation({
     );
     if (membership.role === "guest")
       throw new Error("Guests cannot install bots");
+    if (channel.kind === "dm") throw new Error("Bots cannot join DMs");
     const bot = await ctx.db.get(botId);
     if (!bot) throw new Error("Bot not found");
+    const installed = await installBot(ctx, bot, channel, user);
+    return { installed };
+  },
+});
 
-    const wsMembership = await getWorkspaceMembership(
-      ctx,
-      channel.workspaceId,
-      bot.userId
-    );
-    if (!wsMembership) {
-      await ctx.db.insert("members", {
-        workspaceId: channel.workspaceId,
-        userId: bot.userId,
-        role: "bot",
-      });
-    }
-    const cm = await getChannelMembership(ctx, channelId, bot.userId);
-    if (cm) return { installed: false }; // already there
-    await ctx.db.insert("channelMembers", {
-      channelId,
-      userId: bot.userId,
-      lastReadTime: Date.now(),
-    });
-    await ctx.db.insert("messages", {
-      channelId,
-      authorId: bot.userId,
-      text: `${bot.avatarEmoji ?? "🤖"} ${bot.name} was added by ${user.name}`,
-      system: true,
-    });
-    return { installed: true };
+/**
+ * Delete a bot: removes every channel/workspace membership and the bots row
+ * (which kills the API token instantly). The bot's user row stays so its old
+ * messages keep their author. Creator only.
+ */
+export const remove = mutation({
+  args: { botId: v.id("bots") },
+  handler: async (ctx, { botId }) => {
+    const { bot } = await requireOwnedBot(ctx, botId);
+    const cms = await ctx.db
+      .query("channelMembers")
+      .withIndex("by_user", (q) => q.eq("userId", bot.userId))
+      .collect();
+    for (const cm of cms) await ctx.db.delete(cm._id);
+    const ms = await ctx.db
+      .query("members")
+      .withIndex("by_user", (q) => q.eq("userId", bot.userId))
+      .collect();
+    for (const m of ms) await ctx.db.delete(m._id);
+    await ctx.db.delete(bot._id);
   },
 });
 
@@ -348,7 +419,7 @@ export async function scheduleBotWebhooks(
     .query("channelMembers")
     .withIndex("by_channel", (q) => q.eq("channelId", args.channelId))
     .collect();
-  const urls: string[] = [];
+  const targets: { botId: Id<"bots">; url: string }[] = [];
   for (const row of rows) {
     if (row.userId === args.authorId) continue;
     const u = await ctx.db.get(row.userId);
@@ -357,9 +428,9 @@ export async function scheduleBotWebhooks(
       .query("bots")
       .withIndex("by_user", (q) => q.eq("userId", row.userId))
       .unique();
-    if (bot?.webhookUrl) urls.push(bot.webhookUrl);
+    if (bot?.webhookUrl) targets.push({ botId: bot._id, url: bot.webhookUrl });
   }
-  if (urls.length === 0) return;
+  if (targets.length === 0) return;
   const channel = await ctx.db.get(args.channelId);
   const workspace = channel ? await ctx.db.get(channel.workspaceId) : null;
   const payload = JSON.stringify({
@@ -372,33 +443,59 @@ export async function scheduleBotWebhooks(
     ts: Date.now(),
   });
   await ctx.scheduler.runAfter(0, internal.bots.deliverWebhooks, {
-    urls,
+    targets,
     payload,
   });
 }
 
-/** POST the payload to each webhook with a 5s timeout; ignore all failures. */
+/**
+ * POST the payload to each webhook with a 5s timeout. Best-effort — failures
+ * never block chat — but each attempt's outcome is written back onto the bot
+ * row (lastWebhookStatus/lastWebhookAt) so creators can see delivery health.
+ */
 export const deliverWebhooks = internalAction({
-  args: { urls: v.array(v.string()), payload: v.string() },
-  handler: async (_ctx, { urls, payload }) => {
+  args: {
+    targets: v.array(v.object({ botId: v.id("bots"), url: v.string() })),
+    payload: v.string(),
+  },
+  handler: async (ctx, { targets, payload }) => {
     await Promise.all(
-      urls.map(async (url) => {
+      targets.map(async ({ botId, url }) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
+        let ok = false;
         try {
-          await fetch(url, {
+          const res = await fetch(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: payload,
             signal: controller.signal,
           });
+          ok = res.ok;
         } catch {
-          // Outbound webhooks are best-effort by design.
+          ok = false;
         } finally {
           clearTimeout(timer);
         }
+        await ctx.runMutation(internal.bots.recordWebhookResult, {
+          botId,
+          ok,
+        });
       })
     );
+  },
+});
+
+/** Store the outcome of the latest webhook delivery on the bot row. */
+export const recordWebhookResult = internalMutation({
+  args: { botId: v.id("bots"), ok: v.boolean() },
+  handler: async (ctx, { botId, ok }) => {
+    const bot = await ctx.db.get(botId);
+    if (!bot) return; // deleted since the delivery was scheduled
+    await ctx.db.patch(botId, {
+      lastWebhookStatus: ok ? "ok" : "failed",
+      lastWebhookAt: Date.now(),
+    });
   },
 });
 
@@ -614,6 +711,42 @@ export const testListMessages = internalQuery({
       out.push({ id: m._id, author: author?.name, text: m.text });
     }
     return out;
+  },
+});
+
+/**
+ * Backing store for POST /webhook-sink (see http.ts): records the latest
+ * received payload into the progress table under piece "webhook-test" so an
+ * end-to-end outbound-webhook test can verify receipt, then clean up.
+ */
+export const sinkRecord = internalMutation({
+  args: { payload: v.string() },
+  handler: async (ctx, { payload }) => {
+    const existing = await ctx.db
+      .query("progress")
+      .withIndex("by_piece", (q) => q.eq("piece", "webhook-test"))
+      .first();
+    const doc = {
+      piece: "webhook-test",
+      status: "building",
+      round: 0,
+      note: payload.slice(0, 400),
+      updatedAt: Date.now(),
+    };
+    if (existing) await ctx.db.patch(existing._id, doc);
+    else await ctx.db.insert("progress", doc);
+  },
+});
+
+/** Remove the webhook-test sink row after a test run. */
+export const sinkClear = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const existing = await ctx.db
+      .query("progress")
+      .withIndex("by_piece", (q) => q.eq("piece", "webhook-test"))
+      .first();
+    if (existing) await ctx.db.delete(existing._id);
   },
 });
 
