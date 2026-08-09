@@ -1,122 +1,174 @@
-import { useState } from 'react'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import heroImg from './assets/hero.png'
-import './App.css'
+import { Component, useEffect, useState, type ReactNode } from "react";
+import { Routes, Route, Navigate, useSearchParams } from "react-router-dom";
+import {
+  Authenticated,
+  Unauthenticated,
+  AuthLoading,
+  useMutation,
+} from "convex/react";
+import { SignIn, SignUp } from "@clerk/clerk-react";
+import { api } from "../../convex/_generated/api";
+import { FullScreenLoader, SparkMark } from "./ui";
+import Home from "./Home";
+import WorkspacePage from "./WorkspacePage";
+import InvitePage from "./InvitePage";
 
-function App() {
-  const [count, setCount] = useState(0)
-
+export default function App() {
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+    <ErrorBoundary>
+      <Routes>
+        <Route path="/invite/:token" element={<InvitePage />} />
+        <Route path="/signup" element={<SignUpScreen />} />
+        <Route path="/*" element={<MainApp />} />
+      </Routes>
+    </ErrorBoundary>
+  );
 }
 
-export default App
+function MainApp() {
+  return (
+    <>
+      <AuthLoading>
+        <FullScreenLoader />
+      </AuthLoading>
+      <Unauthenticated>
+        <SignInScreen />
+      </Unauthenticated>
+      <Authenticated>
+        <Ensured>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/w/:workspaceId" element={<WorkspacePage />} />
+            <Route
+              path="/w/:workspaceId/c/:channelId"
+              element={<WorkspacePage />}
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Ensured>
+      </Authenticated>
+    </>
+  );
+}
+
+export function signUpPath(next?: string): string {
+  const base = `${import.meta.env.BASE_URL}signup`;
+  return next ? `${base}?next=${encodeURIComponent(next)}` : base;
+}
+
+export function AuthBrand() {
+  return (
+    <div className="auth-brand">
+      <SparkMark size={44} />
+      <div>
+        <div className="auth-title">Spark Chat</div>
+        <div className="auth-tagline">Team chat that just works</div>
+      </div>
+    </div>
+  );
+}
+
+function SignInScreen() {
+  return (
+    <div className="auth-screen">
+      <AuthBrand />
+      <SignIn routing="hash" signUpUrl={signUpPath()} />
+    </div>
+  );
+}
+
+function SignUpScreen() {
+  const [params] = useSearchParams();
+  const raw = params.get("next") ?? "/";
+  const next = raw.startsWith("/") && !raw.startsWith("//") ? raw : "/";
+  return (
+    <>
+      <AuthLoading>
+        <FullScreenLoader />
+      </AuthLoading>
+      <Unauthenticated>
+        <div className="auth-screen">
+          <AuthBrand />
+          <SignUp
+            routing="hash"
+            signInUrl={import.meta.env.BASE_URL + next.slice(1)}
+            forceRedirectUrl={import.meta.env.BASE_URL + next.slice(1)}
+          />
+        </div>
+      </Unauthenticated>
+      <Authenticated>
+        <Navigate to={next} replace />
+      </Authenticated>
+    </>
+  );
+}
+
+/**
+ * Runs users.ensureUser once after auth, then keeps a presence heartbeat.
+ * Children render only after the user row exists, so member-gated queries
+ * never fire early.
+ */
+export function Ensured({ children }: { children: ReactNode }) {
+  const ensureUser = useMutation(api.users.ensureUser);
+  const heartbeat = useMutation(api.users.heartbeat);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    ensureUser()
+      .then(() => {
+        if (!cancelled) setReady(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ensureUser]);
+
+  useEffect(() => {
+    if (!ready) return;
+    heartbeat().catch(() => {});
+    const id = setInterval(() => heartbeat().catch(() => {}), 30_000);
+    return () => clearInterval(id);
+  }, [ready, heartbeat]);
+
+  if (!ready) return <FullScreenLoader />;
+  return <>{children}</>;
+}
+
+class ErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="screen-center">
+          <div className="error-card">
+            <SparkMark size={36} />
+            <h1>Something went sideways</h1>
+            <p>
+              You may not have access to that page anymore, or the link is out
+              of date.
+            </p>
+            <button
+              className="btn"
+              onClick={() => {
+                window.location.href = import.meta.env.BASE_URL;
+              }}
+            >
+              Back to Spark Chat
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}

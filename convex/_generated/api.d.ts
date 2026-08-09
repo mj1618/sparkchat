@@ -9,6 +9,7 @@
  */
 
 import type * as channels from "../channels.js";
+import type * as devtools from "../devtools.js";
 import type * as files from "../files.js";
 import type * as helpers from "../helpers.js";
 import type * as http from "../http.js";
@@ -29,6 +30,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   channels: typeof channels;
+  devtools: typeof devtools;
   files: typeof files;
   helpers: typeof helpers;
   http: typeof http;

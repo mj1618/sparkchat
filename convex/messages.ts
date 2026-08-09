@@ -1,8 +1,8 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { Doc, Id } from "./_generated/dataModel";
-import { QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { requireChannelAccess } from "./helpers";
 
 /** Join author, grouped reactions, replyCount, and file URL onto messages. */
@@ -61,6 +61,7 @@ async function enrich(
       },
       text: deleted ? "" : m.text,
       deleted,
+      reactions: groups,
       editedAt: m.editedAt,
       parentId: m.parentId,
       replyCount: m.replyCount ?? 0,

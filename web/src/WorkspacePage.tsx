@@ -1,0 +1,415 @@
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { useQuery, useMutation } from "convex/react";
+import { UserButton } from "@clerk/clerk-react";
+import type { FunctionReturnType } from "convex/server";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
+import ChannelView from "./ChannelView";
+import { CreateWorkspaceForm } from "./Home";
+import {
+  FullScreenLoader,
+  Modal,
+  SparkMark,
+  HashIcon,
+  LockIcon,
+  PlusIcon,
+  LinkIcon,
+  CopyIcon,
+  initials,
+} from "./ui";
+
+type Channel = FunctionReturnType<
+  typeof api.channels.listForWorkspace
+>[number];
+
+export default function WorkspacePage() {
+  const params = useParams();
+  const workspaceId = params.workspaceId as Id<"workspaces">;
+  const channelId = params.channelId as Id<"channels"> | undefined;
+  const navigate = useNavigate();
+
+  const workspaces = useQuery(api.workspaces.listMine);
+  const workspace = useQuery(api.workspaces.get, { workspaceId });
+  const channels = useQuery(api.channels.listForWorkspace, { workspaceId });
+  const members = useQuery(api.workspaces.members, { workspaceId });
+  const me = useQuery(api.users.me);
+  const openDm = useMutation(api.channels.openDm);
+
+  const [modal, setModal] = useState<
+    null | "create-channel" | "invite" | "create-workspace"
+  >(null);
+
+  // Remember where we are for next visit / workspace switching.
+  useEffect(() => {
+    localStorage.setItem("spark:lastWorkspace", workspaceId);
+    if (channelId)
+      localStorage.setItem(`spark:lastChannel:${workspaceId}`, channelId);
+  }, [workspaceId, channelId]);
+
+  // No channel in the URL: land on the remembered channel, else #general.
+  useEffect(() => {
+    if (channelId || !channels) return;
+    const saved = localStorage.getItem(`spark:lastChannel:${workspaceId}`);
+    const target =
+      channels.find((c) => c._id === saved) ??
+      channels.find((c) => c.kind === "channel" && c.name === "general") ??
+      channels[0];
+    if (target) navigate(`/w/${workspaceId}/c/${target._id}`, { replace: true });
+  }, [channelId, channels, workspaceId, navigate]);
+
+  // Document title reflects total unread (excluding the channel on screen).
+  const totalUnread = useMemo(
+    () =>
+      (channels ?? []).reduce(
+        (n, c) => n + (c._id === channelId ? 0 : c.unreadCount),
+        0
+      ),
+    [channels, channelId]
+  );
+  useEffect(() => {
+    document.title =
+      totalUnread > 0 ? `(${totalUnread}) Spark Chat` : "Spark Chat";
+    return () => {
+      document.title = "Spark Chat";
+    };
+  }, [totalUnread]);
+
+  if (!workspaces || !workspace || !channels || !members) {
+    return <FullScreenLoader />;
+  }
+
+  const regularChannels = channels.filter((c) => c.kind !== "dm");
+  const dms = channels.filter((c) => c.kind === "dm");
+  const dmByUser = new Map(
+    dms
+      .filter((d) => d.dmOtherUser)
+      .map((d) => [d.dmOtherUser!.userId, d] as const)
+  );
+  const dmTargets = members.filter((m) => !m.isBot);
+  const isGuest = workspace.myRole === "guest";
+  const activeChannel = channels.find((c) => c._id === channelId);
+
+  async function openDmWith(otherUserId: Id<"users">) {
+    const existing = dmByUser.get(otherUserId);
+    if (existing) {
+      navigate(`/w/${workspaceId}/c/${existing._id}`);
+      return;
+    }
+    const chId = await openDm({ workspaceId, otherUserId });
+    navigate(`/w/${workspaceId}/c/${chId}`);
+  }
+
+  return (
+    <div className="app-grid">
+      {/* ---- Workspace rail ---- */}
+      <nav className="rail" aria-label="Workspaces">
+        <div className="rail-logo" title="Spark Chat">
+          <SparkMark size={28} />
+        </div>
+        {workspaces.map((w) => (
+          <button
+            key={w._id}
+            className={`rail-ws${w._id === workspaceId ? " active" : ""}`}
+            title={w.name}
+            onClick={() => {
+              if (w._id !== workspaceId) navigate(`/w/${w._id}`);
+            }}
+          >
+            {initials(w.name)}
+          </button>
+        ))}
+        <button
+          className="rail-add"
+          title="Create a workspace"
+          onClick={() => setModal("create-workspace")}
+        >
+          <PlusIcon />
+        </button>
+        <div className="rail-spacer" />
+        <div className="rail-user">
+          <UserButton />
+        </div>
+      </nav>
+
+      {/* ---- Sidebar ---- */}
+      <aside className="sb">
+        <div className="sb-head">
+          <span className="sb-ws-name" title={workspace.name}>
+            {workspace.name}
+          </span>
+        </div>
+        <div className="sb-scroll">
+          <div className="sb-section">
+            <div className="sb-section-head">
+              <span>Channels</span>
+              {!isGuest && (
+                <button
+                  className="sb-section-add"
+                  title="Add a channel"
+                  onClick={() => setModal("create-channel")}
+                >
+                  <PlusIcon />
+                </button>
+              )}
+            </div>
+            {regularChannels.map((c) => (
+              <SidebarChannel
+                key={c._id}
+                channel={c}
+                active={c._id === channelId}
+                onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
+              />
+            ))}
+          </div>
+
+          <div className="sb-section">
+            <div className="sb-section-head">
+              <span>Direct messages</span>
+            </div>
+            {dmTargets.map((m) => {
+              const dm = dmByUser.get(m.userId);
+              const active = dm !== undefined && dm._id === channelId;
+              const unread = dm?.unreadCount ?? 0;
+              const isMe = me !== null && me !== undefined && m.userId === me._id;
+              return (
+                <button
+                  key={m.userId}
+                  className={`sb-item${active ? " active" : ""}${
+                    unread > 0 && !active ? " unread" : ""
+                  }`}
+                  onClick={() => void openDmWith(m.userId)}
+                >
+                  <span
+                    className={`presence${m.online ? " online" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span className="sb-name">
+                    {m.name}
+                    {isMe ? <span className="sb-you"> (you)</span> : null}
+                  </span>
+                  {unread > 0 && !active && (
+                    <span className="badge">{unread}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {!isGuest && (
+          <button className="sb-invite" onClick={() => setModal("invite")}>
+            <LinkIcon />
+            <span>Invite people</span>
+          </button>
+        )}
+      </aside>
+
+      {/* ---- Main ---- */}
+      {channelId ? (
+        <ChannelView
+          key={channelId}
+          channelId={channelId}
+          summary={activeChannel}
+          workspaceMemberCount={members.filter((m) => !m.isBot).length}
+        />
+      ) : (
+        <main className="main main-empty">
+          {channels.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-icon">
+                <HashIcon size={22} />
+              </div>
+              <h2>No channels yet</h2>
+              <p>Ask a teammate to share a channel with you.</p>
+            </div>
+          )}
+        </main>
+      )}
+
+      {/* ---- Modals ---- */}
+      {modal === "create-channel" && (
+        <CreateChannelModal
+          workspaceId={workspaceId}
+          onClose={() => setModal(null)}
+          onCreated={(id) => {
+            setModal(null);
+            navigate(`/w/${workspaceId}/c/${id}`);
+          }}
+        />
+      )}
+      {modal === "invite" && (
+        <InviteModal
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal === "create-workspace" && (
+        <Modal title="Create a workspace" onClose={() => setModal(null)}>
+          <p className="modal-sub">
+            Start a separate space with its own channels and members.
+          </p>
+          <CreateWorkspaceForm autoFocus onDone={() => setModal(null)} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function SidebarChannel({
+  channel,
+  active,
+  onClick,
+}: {
+  channel: Channel;
+  active: boolean;
+  onClick: () => void;
+}) {
+  const unread = channel.unreadCount;
+  return (
+    <button
+      className={`sb-item${active ? " active" : ""}${
+        unread > 0 && !active ? " unread" : ""
+      }`}
+      onClick={onClick}
+    >
+      <span className="sb-glyph">
+        {channel.kind === "private" ? <LockIcon /> : <HashIcon />}
+      </span>
+      <span className="sb-name">{channel.name}</span>
+      {unread > 0 && !active && <span className="badge">{unread}</span>}
+    </button>
+  );
+}
+
+function CreateChannelModal({
+  workspaceId,
+  onClose,
+  onCreated,
+}: {
+  workspaceId: Id<"workspaces">;
+  onClose: () => void;
+  onCreated: (id: Id<"channels">) => void;
+}) {
+  const create = useMutation(api.channels.create);
+  const [name, setName] = useState("");
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    try {
+      const id = await create({
+        workspaceId,
+        name,
+        kind: isPrivate ? "private" : "channel",
+      });
+      onCreated(id);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Create a channel" onClose={onClose}>
+      <p className="modal-sub">
+        Channels are where your team talks about a topic — a project, a team,
+        or anything else.
+      </p>
+      <form className="stack" onSubmit={submit}>
+        <label className="field-label" htmlFor="ch-name">
+          Name
+        </label>
+        <div className="input-hash">
+          <span aria-hidden="true">#</span>
+          <input
+            id="ch-name"
+            className="input"
+            placeholder="e.g. marketing"
+            value={name}
+            maxLength={40}
+            autoFocus
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={isPrivate}
+            onChange={(e) => setIsPrivate(e.target.checked)}
+          />
+          <span>
+            Make private <span className="muted">— only invited people can see it</span>
+          </span>
+        </label>
+        <button className="btn" type="submit" disabled={!name.trim() || busy}>
+          {busy ? "Creating…" : "Create channel"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+function InviteModal({
+  workspaceId,
+  workspaceName,
+  onClose,
+}: {
+  workspaceId: Id<"workspaces">;
+  workspaceName: string;
+  onClose: () => void;
+}) {
+  const createInvite = useMutation(api.invites.create);
+  const [link, setLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    createInvite({ workspaceId })
+      .then((token) => {
+        if (!cancelled) {
+          setLink(
+            `${window.location.origin}${import.meta.env.BASE_URL}invite/${token}`
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [createInvite, workspaceId]);
+
+  async function copy() {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // clipboard unavailable — the input below is selectable
+    }
+  }
+
+  return (
+    <Modal title={`Invite people to ${workspaceName}`} onClose={onClose}>
+      <p className="modal-sub">
+        Anyone with this link can join <strong>{workspaceName}</strong> as a
+        member. Share it in an email or text.
+      </p>
+      <div className="invite-row">
+        <input
+          className="input"
+          readOnly
+          value={link ?? "Generating link…"}
+          onFocus={(e) => e.currentTarget.select()}
+        />
+        <button className="btn btn-copy" onClick={copy} disabled={!link}>
+          <CopyIcon />
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+    </Modal>
+  );
+}
