@@ -19,6 +19,7 @@ import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import tw, { avatarColor, initials } from "./theme";
+import { ChannelListSkeleton } from "./Skeleton";
 
 /** Where invite links land — the public web app. */
 const INVITE_BASE = "https://mj1618.github.io/sparkchat/invite/";
@@ -116,13 +117,20 @@ const inputStyle = [
 
 export default function ChannelsScreen({
   workspaceId,
+  workspaceName,
   onOpenChannel,
   onSelectWorkspace,
   onSwitchWorkspace,
 }: {
   workspaceId: Id<"workspaces">;
-  onOpenChannel: (channelId: Id<"channels">, initialUnread?: number) => void;
-  onSelectWorkspace: (workspaceId: Id<"workspaces">) => void;
+  /** Name carried over from the tapped row — header paints instantly. */
+  workspaceName?: string;
+  onOpenChannel: (
+    channelId: Id<"channels">,
+    initialUnread?: number,
+    initialTitle?: string
+  ) => void;
+  onSelectWorkspace: (workspaceId: Id<"workspaces">, workspaceName?: string) => void;
   onSwitchWorkspace: () => void;
 }) {
   const workspace = useQuery(api.workspaces.get, { workspaceId });
@@ -180,7 +188,7 @@ export default function ChannelsScreen({
         kind: chPrivate ? "private" : "channel",
       });
       closeSheet();
-      onOpenChannel(id as Id<"channels">, 0);
+      onOpenChannel(id as Id<"channels">, 0, `${chPrivate ? "🔒 " : "#"}${name}`);
     } finally {
       setBusy(false);
     }
@@ -214,7 +222,7 @@ export default function ChannelsScreen({
     }
   }
 
-  async function startDm(otherUserId: Id<"users">) {
+  async function startDm(otherUserId: Id<"users">, otherName?: string) {
     if (busy) return;
     setBusy(true);
     try {
@@ -223,7 +231,7 @@ export default function ChannelsScreen({
         otherUserId,
       })) as Id<"channels">;
       closeSheet();
-      onOpenChannel(channelId, 0);
+      onOpenChannel(channelId, 0, otherName);
     } finally {
       setBusy(false);
     }
@@ -236,7 +244,7 @@ export default function ChannelsScreen({
     try {
       const { workspaceId: newId } = await createWorkspace({ name });
       closeSheet();
-      onSelectWorkspace(newId);
+      onSelectWorkspace(newId, name);
     } finally {
       setBusy(false);
     }
@@ -284,27 +292,25 @@ export default function ChannelsScreen({
           <View
             style={[
               tw`w-8 h-8 rounded-md items-center justify-center mr-2.5`,
-              { backgroundColor: avatarColor(workspace?.name ?? "?") },
+              { backgroundColor: avatarColor(workspace?.name ?? workspaceName ?? "?") },
             ]}
           >
             <Text style={tw`text-white font-bold text-[14px]`}>
-              {initials(workspace?.name ?? "?")}
+              {initials(workspace?.name ?? workspaceName ?? "?")}
             </Text>
           </View>
           <Text
             style={tw`text-white text-[18px] font-bold shrink`}
             numberOfLines={1}
           >
-            {workspace?.name ?? ""}
+            {workspace?.name ?? workspaceName ?? ""}
           </Text>
           <Text style={tw`text-[#B5B1C4] text-[12px] ml-1.5`}>⌄</Text>
         </TouchableOpacity>
       </View>
 
       {channels === undefined ? (
-        <View style={tw`flex-1 items-center justify-center`}>
-          <ActivityIndicator color="#E8590C" />
-        </View>
+        <ChannelListSkeleton />
       ) : (
         <SectionList
           sections={sections}
@@ -355,10 +361,17 @@ export default function ChannelsScreen({
             const unread = item.unreadCount > 0;
             const label =
               item.kind === "dm" ? (item.dmOtherUser?.name ?? "Direct message") : item.name;
+            const title =
+              item.kind === "dm"
+                ? label
+                : `${item.kind === "private" ? "🔒 " : item.kind === "external" ? "⇄ " : "#"}${item.name}`;
             return (
-              <TouchableOpacity
-                style={tw`flex-row items-center px-5 py-2.5 ${unread ? "bg-paper" : ""}`}
-                onPress={() => onOpenChannel(item._id, item.unreadCount)}
+              <Pressable
+                style={({ pressed }) => [
+                  tw`flex-row items-center px-5 py-2.5 ${unread ? "bg-paper" : ""}`,
+                  pressed && tw`bg-hoverbg`,
+                ]}
+                onPress={() => onOpenChannel(item._id, item.unreadCount, title)}
               >
                 {item.kind === "dm" ? (
                   <View style={tw`w-7 items-center mr-2.5`}>
@@ -389,7 +402,7 @@ export default function ChannelsScreen({
                   {item.dmOtherUser?.isBot ? "  ·  BOT" : ""}
                 </Text>
                 <UnreadBadge count={item.unreadCount} />
-              </TouchableOpacity>
+              </Pressable>
             );
           }}
         />
@@ -523,7 +536,7 @@ export default function ChannelsScreen({
                 <TouchableOpacity
                   key={m.userId}
                   style={tw`flex-row items-center py-2.5`}
-                  onPress={() => void startDm(m.userId)}
+                  onPress={() => void startDm(m.userId, m.name)}
                   disabled={busy}
                 >
                   <View style={tw`mr-3`}>
@@ -569,7 +582,7 @@ export default function ChannelsScreen({
                 style={tw`flex-row items-center py-2.5`}
                 onPress={() => {
                   closeSheet();
-                  if (!active) onSelectWorkspace(w._id);
+                  if (!active) onSelectWorkspace(w._id, w.name);
                 }}
               >
                 <View

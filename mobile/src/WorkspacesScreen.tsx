@@ -1,9 +1,9 @@
 import { useState } from "react";
 import {
-  ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   Text,
   TextInput,
   TouchableOpacity,
@@ -15,11 +15,12 @@ import { useClerk } from "@clerk/clerk-expo";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import tw, { avatarColor, initials } from "./theme";
+import { WorkspaceListSkeleton } from "./Skeleton";
 
 export default function WorkspacesScreen({
   onOpen,
 }: {
-  onOpen: (workspaceId: Id<"workspaces">) => void;
+  onOpen: (workspaceId: Id<"workspaces">, workspaceName?: string) => void;
 }) {
   const { signOut } = useClerk();
   const workspaces = useQuery(api.workspaces.listMine);
@@ -37,7 +38,7 @@ export default function WorkspacesScreen({
       const { workspaceId } = await createWorkspace({ name: trimmed });
       setName("");
       setCreating(false);
-      onOpen(workspaceId);
+      onOpen(workspaceId, trimmed);
     } finally {
       setBusy(false);
     }
@@ -67,9 +68,7 @@ export default function WorkspacesScreen({
       </View>
 
       {workspaces === undefined ? (
-        <View style={tw`flex-1 items-center justify-center`}>
-          <ActivityIndicator color="#E8590C" />
-        </View>
+        <WorkspaceListSkeleton />
       ) : (
         <FlatList
           data={workspaces}
@@ -91,9 +90,15 @@ export default function WorkspacesScreen({
             </View>
           }
           renderItem={({ item }) => (
-            <TouchableOpacity
-              style={tw`bg-paper border border-line rounded-xl px-4 py-3.5 mb-2.5 flex-row items-center`}
-              onPress={() => onOpen(item._id)}
+            <Pressable
+              // Pressed state renders on touch-down (no waiting on anything),
+              // and navigation is optimistic — the channels screen paints a
+              // skeleton while its queries load.
+              style={({ pressed }) => [
+                tw`bg-paper border border-line rounded-xl px-4 py-3.5 mb-2.5 flex-row items-center`,
+                pressed && tw`bg-hoverbg border-faint`,
+              ]}
+              onPress={() => onOpen(item._id, item.name)}
             >
               <View
                 style={[
@@ -114,7 +119,7 @@ export default function WorkspacesScreen({
                 </Text>
               </View>
               <Text style={tw`text-faint text-[20px]`}>›</Text>
-            </TouchableOpacity>
+            </Pressable>
           )}
           ListFooterComponent={
             creating ? (

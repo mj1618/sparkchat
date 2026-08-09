@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Image,
   KeyboardAvoidingView,
@@ -13,11 +14,16 @@ import {
   View,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import * as Clipboard from "expo-clipboard";
+import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
+import { uploadAsync } from "expo-file-system/legacy";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import tw, { avatarColor, initials } from "./theme";
 import { EMOJI, QUICK_REACTIONS, searchEmoji } from "./emoji";
+import { MessageListSkeleton } from "./Skeleton";
 
 type Reaction = { emoji: string; count: number; mine: boolean; users: string[] };
 type Message = {
@@ -60,18 +66,21 @@ function dayLabel(t: number): string {
   });
 }
 
+/** "9:16 PM" — matches web's shortTime output exactly. Formatted by hand
+ *  because Hermes' locale data renders lowercase "pm" on some devices. */
 function timeLabel(t: number): string {
-  return new Date(t).toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-/** Compact "7:46" for the 36pt gutter next to grouped messages. */
-function shortTime(t: number): string {
   const d = new Date(t);
   const h = d.getHours() % 12 || 12;
-  return `${h}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${h}:${String(d.getMinutes()).padStart(2, "0")} ${
+    d.getHours() < 12 ? "AM" : "PM"
+  }`;
+}
+
+function formatBytes(n?: number): string {
+  if (n === undefined) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function lastSeenLabel(lastSeenAt: number | undefined): string {
@@ -85,12 +94,25 @@ function lastSeenLabel(lastSeenAt: number | undefined): string {
   return `Last seen ${days}d ago`;
 }
 
+/** Pending composer attachment (uploads in the background on pick). */
+type Pending = {
+  uri: string;
+  name: string;
+  type: string;
+  size?: number;
+  isImage: boolean;
+  status: "uploading" | "ready" | "error";
+};
+
 export default function ChatScreen({
   channelId,
+  initialTitle,
   initialUnread = 0,
   onBack,
 }: {
   channelId: Id<"channels">;
+  /** Title carried from the tapped row so the header paints instantly. */
+  initialTitle?: string;
   initialUnread?: number;
   onBack: () => void;
 }) {
@@ -102,18 +124,29 @@ export default function ChatScreen({
     { initialNumItems: 40 }
   );
   const send = useMutation(api.messages.send);
+  const editMessage = useMutation(api.messages.edit);
+  const removeMessage = useMutation(api.messages.remove);
+  const generateUploadUrl = useMutation(api.files.generateUploadUrl);
   const markRead = useMutation(api.channels.markRead);
   const toggleReaction = useMutation(api.reactions.toggle);
   const setTyping = useMutation(api.typing.set);
   const clearTyping = useMutation(api.typing.clear);
 
   const [draft, setDraft] = useState("");
-  const [reactTarget, setReactTarget] = useState<Message | null>(null);
+  const [sending, setSending] = useState(false);
+  const [editing, setEditing] = useState<Message | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [menuTarget, setMenuTarget] = useState<Message | null>(null);
   const [pickerTarget, setPickerTarget] = useState<Message | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
   const [revealedTimeId, setRevealedTimeId] = useState<string | null>(null);
   const lastTypingSent = useRef(0);
   const listRef = useRef<FlatList<Message>>(null);
+  const inputRef = useRef<TextInput>(null);
+  // Upload starts the moment a file is picked; send awaits it, so nothing
+  // typed is ever dropped (mirrors the web composer).
+  const uploadRef = useRef<Promise<Id<"_storage">> | null>(null);
 
   const messages = (results ?? []) as Message[];
   const newestId = messages[0]?._id;
@@ -216,20 +249,183 @@ export default function ChatScreen({
     [channelId, setTyping]
   );
 
+  // ---- Attachments ----------------------------------------------------
+
+  function clearPending() {
+    uploadRef.current = null;
+    setPending(null);
+  }
+
+  /** Kick off the upload immediately (files.generateUploadUrl → POST). */
+  function startUpload(p: Omit<Pending, "status">) {
+    setPending({ ...p, status: "uploading" });
+    const promise = (async () => {
+      const url = await generateUploadUrl();
+      const res = await uploadAsync(url, p.uri, {
+        httpMethod: "POST",
+        headers: { "Content-Type": p.type },
+      });
+      if (res.status < 200 || res.status >= 300)
+        throw new Error(`Upload failed (${res.status})`);
+      return (JSON.parse(res.body) as { storageId: Id<"_storage"> }).storageId;
+    })();
+    uploadRef.current = promise;
+    promise
+      .then(() => {
+        setPending((cur) =>
+          cur && cur.uri === p.uri ? { ...cur, status: "ready" } : cur
+        );
+      })
+      .catch(() => {
+        setPending((cur) =>
+          cur && cur.uri === p.uri ? { ...cur, status: "error" } : cur
+        );
+      });
+  }
+
+  /** The source sheet (RN Modal) must fully dismiss before iOS will present
+   *  the picker view controller — presenting during dismissal is a silent
+   *  no-op. */
+  const sheetGone = () => new Promise((r) => setTimeout(r, 500));
+
+  async function pickPhoto() {
+    setAttachOpen(false);
+    await sheetGone();
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      quality: 0.85,
+    });
+    if (res.canceled || res.assets.length === 0) return;
+    const a = res.assets[0];
+    startUpload({
+      uri: a.uri,
+      name: a.fileName ?? "photo.jpg",
+      type: a.mimeType ?? "image/jpeg",
+      size: a.fileSize ?? undefined,
+      isImage: true,
+    });
+    setTimeout(() => inputRef.current?.focus(), 350); // caption goes right here
+  }
+
+  async function pickFile() {
+    setAttachOpen(false);
+    await sheetGone();
+    const res = await DocumentPicker.getDocumentAsync({
+      copyToCacheDirectory: true,
+      multiple: false,
+    });
+    if (res.canceled || res.assets.length === 0) return;
+    const a = res.assets[0];
+    const type = a.mimeType ?? "application/octet-stream";
+    startUpload({
+      uri: a.uri,
+      name: a.name,
+      type,
+      size: a.size ?? undefined,
+      isImage: type.startsWith("image/"),
+    });
+    setTimeout(() => inputRef.current?.focus(), 350);
+  }
+
+  // ---- Long-press message actions --------------------------------------
+
+  async function copyMessage(m: Message) {
+    setMenuTarget(null);
+    await Clipboard.setStringAsync(m.text);
+  }
+
+  /** No thread UI on mobile (yet) — reply quotes the original instead. */
+  function replyQuote(m: Message) {
+    setMenuTarget(null);
+    setEditing(null);
+    const quoted = (m.text || m.fileName || "")
+      .split("\n")
+      .map((l) => `> ${l}`)
+      .join("\n");
+    setDraft(`${quoted}\n`);
+    setTimeout(() => inputRef.current?.focus(), 350);
+  }
+
+  function startEdit(m: Message) {
+    setMenuTarget(null);
+    clearPending();
+    setEditing(m);
+    setDraft(m.text);
+    setTimeout(() => inputRef.current?.focus(), 350);
+  }
+
+  function cancelEdit() {
+    setEditing(null);
+    setDraft("");
+  }
+
+  function confirmDelete(m: Message) {
+    setMenuTarget(null);
+    Alert.alert("Delete message?", "This can't be undone.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => void removeMessage({ messageId: m._id }),
+      },
+    ]);
+  }
+
+  // ---- Send / save ------------------------------------------------------
+
   async function submit() {
+    if (sending) return;
     const text = draft.trim();
-    if (!text) return;
+
+    if (editing) {
+      if (!text) return;
+      setSending(true);
+      try {
+        if (text !== editing.text)
+          await editMessage({ messageId: editing._id, text });
+        setEditing(null);
+        setDraft("");
+      } catch {
+        // keep the draft so nothing is lost
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    const att = pending;
+    if (!text && !att) return;
+    if (att && att.status === "error") return; // remove the chip first
     setDraft("");
     lastTypingSent.current = 0;
+    setSending(true);
     try {
-      await send({ channelId, text });
+      let fileId: Id<"_storage"> | undefined;
+      if (att && uploadRef.current) {
+        // Still uploading? Wait — caption and file go out as ONE message.
+        fileId = await uploadRef.current;
+      }
+      await send({
+        channelId,
+        text,
+        fileId,
+        fileName: att?.name,
+        fileType: att?.type,
+        fileSize: att?.size,
+      });
+      clearPending();
     } catch {
       setDraft(text); // restore on failure
+      setPending((p) =>
+        p && p.status === "uploading" ? { ...p, status: "error" } : p
+      );
+    } finally {
+      setSending(false);
     }
   }
 
   function react(message: Message, emoji: string) {
-    setReactTarget(null);
+    setMenuTarget(null);
     setPickerTarget(null);
     setPickerQuery("");
     void toggleReaction({ messageId: message._id, emoji });
@@ -237,12 +433,16 @@ export default function ChatScreen({
 
   const title =
     channel == null
-      ? ""
+      ? (initialTitle ?? "")
       : channel.kind === "dm"
         ? (channel.dmOtherUser?.name ?? "Direct message")
         : `${channel.kind === "private" ? "🔒 " : channel.kind === "external" ? "⇄ " : "#"}${channel.name}`;
 
   const filteredEmoji = pickerQuery.trim() ? searchEmoji(pickerQuery) : EMOJI;
+
+  const canSend = editing
+    ? !!draft.trim()
+    : !!draft.trim() || (pending !== null && pending.status !== "error");
 
   function renderItem({ item, index }: { item: Message; index: number }) {
     // List is inverted: index+1 is the OLDER neighbor.
@@ -276,7 +476,7 @@ export default function ChatScreen({
             grouped &&
             setRevealedTimeId((cur) => (cur === item._id ? null : item._id))
           }
-          onLongPress={() => !item.deleted && setReactTarget(item)}
+          onLongPress={() => !item.deleted && setMenuTarget(item)}
           style={({ pressed }) => [
             tw`px-4 ${grouped ? "py-0.5" : "pt-2.5 pb-0.5"}`,
             pressed && tw`bg-hoverbg`,
@@ -284,13 +484,7 @@ export default function ChatScreen({
         >
           <View style={tw`flex-row`}>
             {grouped ? (
-              <View style={tw`w-9 mr-2.5 items-end justify-center`}>
-                {timeRevealed && (
-                  <Text style={tw`text-[10px] text-faint`}>
-                    {shortTime(item._creationTime)}
-                  </Text>
-                )}
-              </View>
+              <View style={tw`w-9 mr-2.5`} />
             ) : item.author.imageUrl ? (
               <Image
                 source={{ uri: item.author.imageUrl }}
@@ -387,11 +581,20 @@ export default function ChatScreen({
                 </>
               )}
             </View>
+            {/* Tap-to-reveal timestamp for grouped rows: subtle right-gutter
+                stamp in the exact web format ("9:16 PM"). */}
+            {grouped && timeRevealed && (
+              <Text style={tw`text-[11px] text-faint ml-2 mt-1`}>
+                {timeLabel(item._creationTime)}
+              </Text>
+            )}
           </View>
         </Pressable>
       </View>
     );
   }
+
+  const menuIsOwnText = menuTarget?.mine && !!menuTarget.text;
 
   return (
     <KeyboardAvoidingView
@@ -435,9 +638,7 @@ export default function ChatScreen({
 
       {/* Messages (inverted: newest at the bottom of the screen) */}
       {status === "LoadingFirstPage" ? (
-        <View style={tw`flex-1 items-center justify-center`}>
-          <ActivityIndicator color="#E8590C" />
-        </View>
+        <MessageListSkeleton />
       ) : messages.length === 0 ? (
         <View style={tw`flex-1 items-center justify-center px-8`}>
           <Text style={tw`text-[28px] mb-2`}>👋</Text>
@@ -492,55 +693,127 @@ export default function ChatScreen({
       </View>
 
       {/* Composer */}
-      <View style={tw`flex-row items-end border-t border-line px-3 py-2.5 pb-8 bg-paper`}>
-        <TextInput
-          style={[
-            tw`flex-1 border border-line rounded-xl bg-sidebar px-3.5 py-2.5 text-[16px] text-ink max-h-28 mr-2.5`,
-            { letterSpacing: 0 },
-          ]}
-          placeholder={channel ? `Message ${title}` : "Message"}
-          placeholderTextColor="#A7A399"
-          value={draft}
-          onChangeText={onChangeDraft}
-          multiline
-        />
-        <TouchableOpacity
-          style={tw`w-10 h-10 rounded-full items-center justify-center ${
-            draft.trim() ? "bg-accent" : "bg-line-soft"
-          }`}
-          onPress={() => void submit()}
-          disabled={!draft.trim()}
-        >
-          <Text
-            style={tw`text-[18px] font-bold ${draft.trim() ? "text-white" : "text-faint"}`}
+      <View style={tw`border-t border-line bg-paper`}>
+        {editing && (
+          <View style={tw`flex-row items-center px-4 pt-2.5`}>
+            <Text style={tw`flex-1 text-[12px] font-bold text-accent`}>
+              ✎ Editing message
+            </Text>
+            <TouchableOpacity onPress={cancelEdit} hitSlop={10} accessibilityLabel="Cancel edit">
+              <Text style={tw`text-[15px] text-muted font-semibold`}>✕</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        {pending && !editing && (
+          <View style={tw`flex-row items-center mx-3 mt-2.5 px-2.5 py-2 bg-sidebar border border-line rounded-lg`}>
+            {pending.isImage ? (
+              <Image
+                source={{ uri: pending.uri }}
+                style={tw`w-10 h-10 rounded-md mr-2.5 bg-line-soft`}
+              />
+            ) : (
+              <Text style={tw`text-[20px] mr-2.5`}>📄</Text>
+            )}
+            <View style={tw`flex-1 mr-2`}>
+              <Text numberOfLines={1} style={tw`text-[13px] font-semibold text-ink`}>
+                {pending.name}
+              </Text>
+              <Text
+                style={tw`text-[11px] ${
+                  pending.status === "error" ? "text-danger" : "text-muted"
+                }`}
+              >
+                {pending.status === "uploading"
+                  ? "Uploading…"
+                  : pending.status === "error"
+                    ? "Upload failed — remove and try again"
+                    : formatBytes(pending.size) || "Ready"}
+              </Text>
+            </View>
+            {pending.status === "uploading" && (
+              <ActivityIndicator size="small" color="#E8590C" style={tw`mr-2.5`} />
+            )}
+            <TouchableOpacity
+              onPress={clearPending}
+              hitSlop={10}
+              accessibilityLabel="Remove attachment"
+            >
+              <Text style={tw`text-[15px] text-muted font-semibold`}>✕</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        <View style={tw`flex-row items-end px-3 py-2.5 pb-8`}>
+          {!editing && (
+            <TouchableOpacity
+              style={tw`w-10 h-10 rounded-full items-center justify-center mr-2 bg-sidebar border border-line`}
+              onPress={() => setAttachOpen(true)}
+              accessibilityLabel="Attach a file"
+            >
+              <Text style={tw`text-[16px]`}>📎</Text>
+            </TouchableOpacity>
+          )}
+          <TextInput
+            ref={inputRef}
+            style={[
+              tw`flex-1 border border-line rounded-xl bg-sidebar px-3.5 py-2.5 text-[16px] text-ink max-h-28 mr-2.5`,
+              { letterSpacing: 0 },
+            ]}
+            placeholder={
+              pending
+                ? "Add a caption…"
+                : channel || initialTitle
+                  ? `Message ${title}`
+                  : "Message"
+            }
+            placeholderTextColor="#A7A399"
+            value={draft}
+            onChangeText={onChangeDraft}
+            multiline
+          />
+          <TouchableOpacity
+            style={tw`w-10 h-10 rounded-full items-center justify-center ${
+              canSend && !sending ? "bg-accent" : "bg-line-soft"
+            }`}
+            onPress={() => void submit()}
+            disabled={!canSend || sending}
+            accessibilityLabel={editing ? "Save edit" : "Send"}
           >
-            ↑
-          </Text>
-        </TouchableOpacity>
+            {sending ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text
+                style={tw`text-[18px] font-bold ${canSend ? "text-white" : "text-faint"}`}
+              >
+                {editing ? "✓" : "↑"}
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
 
-      {/* Quick-react sheet (long-press a message) */}
+      {/* Long-press message menu: quick reactions + actions */}
       <Modal
-        visible={reactTarget !== null}
+        visible={menuTarget !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setReactTarget(null)}
+        onRequestClose={() => setMenuTarget(null)}
       >
         <Pressable
           style={tw`flex-1 bg-black/40 justify-end`}
-          onPress={() => setReactTarget(null)}
+          onPress={() => setMenuTarget(null)}
           accessible={false}
         >
-          <View style={tw`bg-paper rounded-t-2xl px-5 pt-4 pb-10`}>
-            <Text style={tw`text-[13px] text-muted mb-3`}>
-              React to {reactTarget?.author.name}
+          <Pressable style={tw`bg-paper rounded-t-2xl px-5 pt-4 pb-10`} accessible={false}>
+            <Text style={tw`text-[13px] text-muted mb-3`} numberOfLines={1}>
+              {menuTarget?.author.name}
+              {menuTarget?.text ? `: ${menuTarget.text}` : ""}
             </Text>
-            <View style={tw`flex-row justify-between`}>
+            <View style={tw`flex-row justify-between mb-2`}>
               {QUICK_REACTIONS.map((emoji) => (
                 <TouchableOpacity
                   key={emoji}
                   style={tw`w-12 h-12 rounded-xl bg-sidebar items-center justify-center`}
-                  onPress={() => reactTarget && react(reactTarget, emoji)}
+                  onPress={() => menuTarget && react(menuTarget, emoji)}
                 >
                   <Text style={tw`text-[26px]`}>{emoji}</Text>
                 </TouchableOpacity>
@@ -548,8 +821,8 @@ export default function ChatScreen({
               <TouchableOpacity
                 style={tw`w-12 h-12 rounded-xl bg-sidebar border border-line items-center justify-center`}
                 onPress={() => {
-                  const target = reactTarget;
-                  setReactTarget(null);
+                  const target = menuTarget;
+                  setMenuTarget(null);
                   setPickerTarget(target);
                 }}
                 accessibilityLabel="More emoji"
@@ -557,7 +830,57 @@ export default function ChatScreen({
                 <Text style={tw`text-[22px] text-muted`}>＋</Text>
               </TouchableOpacity>
             </View>
-          </View>
+            <View style={tw`h-px bg-line-soft my-2`} />
+            {!!menuTarget?.text && (
+              <MenuRow
+                glyph="⧉"
+                label="Copy text"
+                onPress={() => menuTarget && void copyMessage(menuTarget)}
+              />
+            )}
+            <MenuRow
+              glyph="↩"
+              label="Reply"
+              onPress={() => menuTarget && replyQuote(menuTarget)}
+            />
+            {menuIsOwnText && (
+              <MenuRow
+                glyph="✎"
+                label="Edit message"
+                onPress={() => menuTarget && startEdit(menuTarget)}
+              />
+            )}
+            {menuTarget?.mine && (
+              <MenuRow
+                glyph="🗑"
+                label="Delete message"
+                danger
+                onPress={() => menuTarget && confirmDelete(menuTarget)}
+              />
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Attachment source sheet */}
+      <Modal
+        visible={attachOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAttachOpen(false)}
+      >
+        <Pressable
+          style={tw`flex-1 bg-black/40 justify-end`}
+          onPress={() => setAttachOpen(false)}
+          accessible={false}
+        >
+          <Pressable style={tw`bg-paper rounded-t-2xl px-5 pt-4 pb-10`} accessible={false}>
+            <Text style={tw`text-[13px] text-muted mb-2`}>
+              Attach to {title}
+            </Text>
+            <MenuRow glyph="🖼" label="Photo library" onPress={() => void pickPhoto()} />
+            <MenuRow glyph="📄" label="Choose a file" onPress={() => void pickFile()} />
+          </Pressable>
         </Pressable>
       </Modal>
 
@@ -631,6 +954,31 @@ export default function ChatScreen({
         </View>
       </Modal>
     </KeyboardAvoidingView>
+  );
+}
+
+function MenuRow({
+  glyph,
+  label,
+  danger = false,
+  onPress,
+}: {
+  glyph: string;
+  label: string;
+  danger?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <TouchableOpacity style={tw`flex-row items-center py-3`} onPress={onPress}>
+      <Text style={tw`w-8 text-[17px] ${danger ? "text-danger" : "text-muted"}`}>
+        {glyph}
+      </Text>
+      <Text
+        style={tw`text-[16px] font-medium ${danger ? "text-danger" : "text-ink"}`}
+      >
+        {label}
+      </Text>
+    </TouchableOpacity>
   );
 }
 
