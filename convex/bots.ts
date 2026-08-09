@@ -12,6 +12,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import {
   requireUser,
   requireChannelAccess,
+  requireWorkspaceMember,
   getWorkspaceMembership,
   getChannelMembership,
 } from "./helpers";
@@ -99,6 +100,83 @@ export const listMine = query({
       .withIndex("by_creator", (q) => q.eq("createdBy", user._id))
       .collect();
     return bots.map(publicBot);
+  },
+});
+
+/**
+ * Bots relevant to a workspace, for the Bots screen: every bot I created,
+ * plus any bot installed in a channel of this workspace, each with the list
+ * of workspace channels it is installed in. Guests see nothing.
+ */
+export const listForWorkspace = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, { workspaceId }) => {
+    const { user, membership } = await requireWorkspaceMember(
+      ctx,
+      workspaceId
+    );
+    if (membership.role === "guest") return [];
+
+    const channels = await ctx.db
+      .query("channels")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .collect();
+
+    const botDocs = new Map<Id<"bots">, Doc<"bots">>();
+    const botChannels = new Map<
+      Id<"bots">,
+      { channelId: Id<"channels">; name: string; kind: string }[]
+    >();
+    const botByUser = new Map<Id<"users">, Doc<"bots"> | null>();
+
+    for (const channel of channels) {
+      if (channel.kind === "dm") continue;
+      const rows = await ctx.db
+        .query("channelMembers")
+        .withIndex("by_channel", (q) => q.eq("channelId", channel._id))
+        .collect();
+      for (const row of rows) {
+        if (!botByUser.has(row.userId)) {
+          const u = await ctx.db.get(row.userId);
+          botByUser.set(
+            row.userId,
+            u?.isBot
+              ? await ctx.db
+                  .query("bots")
+                  .withIndex("by_user", (q) => q.eq("userId", row.userId))
+                  .unique()
+              : null
+          );
+        }
+        const bot = botByUser.get(row.userId);
+        if (!bot) continue;
+        botDocs.set(bot._id, bot);
+        const list = botChannels.get(bot._id) ?? [];
+        list.push({
+          channelId: channel._id,
+          name: channel.name,
+          kind: channel.kind,
+        });
+        botChannels.set(bot._id, list);
+      }
+    }
+
+    // My bots appear even before they're installed anywhere here.
+    const mine = await ctx.db
+      .query("bots")
+      .withIndex("by_creator", (q) => q.eq("createdBy", user._id))
+      .collect();
+    for (const bot of mine) botDocs.set(bot._id, bot);
+
+    return [...botDocs.values()]
+      .map((bot) => ({
+        ...publicBot(bot),
+        mine: bot.createdBy === user._id,
+        channels: (botChannels.get(bot._id) ?? []).sort((a, b) =>
+          a.name.localeCompare(b.name)
+        ),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   },
 });
 

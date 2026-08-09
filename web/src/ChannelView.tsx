@@ -397,7 +397,12 @@ function MembersPopover({
         ) : (
           members.map((m) => (
             <div className="members-pop-row" key={m.userId}>
-              <Avatar name={m.name} imageUrl={m.imageUrl} size={26} />
+              <Avatar
+                name={m.name}
+                imageUrl={m.imageUrl}
+                emoji={m.isBot ? m.avatarEmoji ?? "🤖" : null}
+                size={26}
+              />
               <span className="members-pop-name">{m.name}</span>
               {m.isBot ? (
                 <span className="bot-tag">BOT</span>
@@ -662,7 +667,12 @@ export function MessageRow({
               .replace(/\s?[AP]M$/i, "")}
           </span>
         ) : (
-          <Avatar name={m.author.name} imageUrl={m.author.imageUrl} size={36} />
+          <Avatar
+            name={m.author.name}
+            imageUrl={m.author.imageUrl}
+            emoji={m.author.isBot ? m.author.avatarEmoji ?? "🤖" : null}
+            size={36}
+          />
         )}
       </div>
 

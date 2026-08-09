@@ -40,6 +40,10 @@ function MainApp() {
             <Route path="/" element={<Home />} />
             <Route path="/w/:workspaceId" element={<WorkspacePage />} />
             <Route
+              path="/w/:workspaceId/bots"
+              element={<WorkspacePage view="bots" />}
+            />
+            <Route
               path="/w/:workspaceId/c/:channelId"
               element={<WorkspacePage />}
             />

@@ -11,6 +11,7 @@ import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import ChannelView from "./ChannelView";
+import BotsPage from "./BotsPage";
 import QuickSwitcher, { type SwitcherPick } from "./QuickSwitcher";
 import UserMenu from "./UserMenu";
 import { CreateWorkspaceForm } from "./Home";
@@ -18,6 +19,7 @@ import {
   FullScreenLoader,
   Modal,
   SparkMark,
+  BotIcon,
   HashIcon,
   LockIcon,
   GlobeIcon,
@@ -43,7 +45,7 @@ function workspaceTileColor(id: string): string {
   return `hsl(${h % 360} 42% 38%)`;
 }
 
-export default function WorkspacePage() {
+export default function WorkspacePage({ view }: { view?: "bots" } = {}) {
   const params = useParams();
   const workspaceId = params.workspaceId as Id<"workspaces">;
   const channelId = params.channelId as Id<"channels"> | undefined;
@@ -82,14 +84,14 @@ export default function WorkspacePage() {
 
   // No channel in the URL: land on the remembered channel, else #general.
   useEffect(() => {
-    if (channelId || !channels) return;
+    if (view === "bots" || channelId || !channels) return;
     const saved = localStorage.getItem(`spark:lastChannel:${workspaceId}`);
     const target =
       channels.find((c) => c._id === saved) ??
       channels.find((c) => c.kind === "channel" && c.name === "general") ??
       channels[0];
     if (target) navigate(`/w/${workspaceId}/c/${target._id}`, { replace: true });
-  }, [channelId, channels, workspaceId, navigate]);
+  }, [view, channelId, channels, workspaceId, navigate]);
 
   // Document title reflects total unread (excluding the channel on screen).
   const totalUnread = useMemo(
@@ -215,6 +217,17 @@ export default function WorkspacePage() {
                   onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
                 />
               ))}
+              {!isGuest && (
+                <button
+                  className={`sb-item${view === "bots" ? " active" : ""}`}
+                  onClick={() => navigate(`/w/${workspaceId}/bots`)}
+                >
+                  <span className="sb-glyph">
+                    <BotIcon size={14} />
+                  </span>
+                  <span className="sb-name">Bots</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -297,7 +310,13 @@ export default function WorkspacePage() {
       </aside>
 
       {/* ---- Main ---- */}
-      {channelId ? (
+      {view === "bots" ? (
+        <BotsPage
+          workspaceId={workspaceId}
+          workspaceName={workspace.name}
+          channels={channels}
+        />
+      ) : channelId ? (
         <ChannelView
           key={channelId}
           channelId={channelId}

@@ -21,6 +21,18 @@ async function enrich(
     if (!userCache.has(id)) userCache.set(id, await ctx.db.get(id));
     return userCache.get(id) ?? null;
   };
+  // Bot authors render with their emoji avatar; cache the bots lookup.
+  const botEmojiCache = new Map<Id<"users">, string | null>();
+  const getBotEmoji = async (id: Id<"users">) => {
+    if (!botEmojiCache.has(id)) {
+      const bot = await ctx.db
+        .query("bots")
+        .withIndex("by_user", (q) => q.eq("userId", id))
+        .unique();
+      botEmojiCache.set(id, bot?.avatarEmoji ?? null);
+    }
+    return botEmojiCache.get(id) ?? null;
+  };
 
   const out = [];
   for (const m of messages) {
@@ -63,6 +75,7 @@ async function enrich(
         name: author?.name ?? "Unknown",
         imageUrl: author?.imageUrl,
         isBot: author?.isBot ?? false,
+        avatarEmoji: author?.isBot ? await getBotEmoji(m.authorId) : null,
       },
       text: deleted ? "" : m.text,
       deleted,

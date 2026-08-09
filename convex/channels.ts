@@ -246,6 +246,7 @@ export const members = query({
       name: string;
       imageUrl?: string;
       isBot: boolean;
+      avatarEmoji: string | null;
       online: boolean;
       role: string | null;
       external: boolean;
@@ -263,11 +264,20 @@ export const members = query({
       const user = await ctx.db.get(userId);
       if (!user) return;
       const role = roleByUser.get(user._id) ?? null;
+      let avatarEmoji: string | null = null;
+      if (user.isBot) {
+        const bot = await ctx.db
+          .query("bots")
+          .withIndex("by_user", (q) => q.eq("userId", user._id))
+          .unique();
+        avatarEmoji = bot?.avatarEmoji ?? null;
+      }
       out.push({
         userId: user._id,
         name: user.name,
         imageUrl: user.imageUrl,
         isBot: user.isBot ?? false,
+        avatarEmoji,
         online: isOnline(user, now),
         role,
         external: role === "guest",

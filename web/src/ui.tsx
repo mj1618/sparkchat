@@ -62,12 +62,26 @@ function isDefaultClerkImage(url: string): boolean {
 export function Avatar({
   name,
   imageUrl,
+  emoji,
   size = 36,
 }: {
   name: string;
   imageUrl?: string | null;
+  /** Bot avatars: render this emoji instead of image/initials. */
+  emoji?: string | null;
   size?: number;
 }) {
+  if (emoji) {
+    return (
+      <span
+        className="avatar avatar-emoji"
+        style={{ width: size, height: size, fontSize: Math.round(size * 0.62) }}
+        aria-hidden="true"
+      >
+        {emoji}
+      </span>
+    );
+  }
   if (imageUrl && isDefaultClerkImage(imageUrl)) imageUrl = null;
   if (imageUrl) {
     return (
@@ -104,10 +118,12 @@ export function Modal({
   title,
   onClose,
   children,
+  wide = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  wide?: boolean;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -119,7 +135,7 @@ export function Modal({
   return (
     <div className="overlay" onMouseDown={onClose}>
       <div
-        className="modal"
+        className={`modal${wide ? " modal-wide" : ""}`}
         role="dialog"
         aria-modal="true"
         onMouseDown={(e) => e.stopPropagation()}
@@ -299,6 +315,26 @@ export function SignOutIcon() {
     <I>
       <path d="M6.2 2.8H3.6a1 1 0 0 0-1 1v8.4a1 1 0 0 0 1 1h2.6" />
       <path d="M10 5.2 12.8 8 10 10.8M12.6 8H6" />
+    </I>
+  );
+}
+
+/** Little robot — marks bot entries and the Bots screen. */
+export function BotIcon({ size = 15 }: { size?: number }) {
+  return (
+    <I size={size}>
+      <rect x="2.8" y="5.6" width="10.4" height="7.4" rx="1.6" />
+      <path d="M8 5.6V3.6" />
+      <circle cx="8" cy="2.7" r="0.9" />
+      <path d="M5.9 8.5v1.3M10.1 8.5v1.3M6.3 11.2h3.4" />
+    </I>
+  );
+}
+
+export function CheckIcon({ size = 15 }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M3 8.6 6.4 12 13 4.6" />
     </I>
   );
 }
