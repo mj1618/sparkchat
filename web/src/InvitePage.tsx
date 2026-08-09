@@ -7,9 +7,9 @@ import {
   useQuery,
   useMutation,
 } from "convex/react";
-import { SignIn } from "@clerk/clerk-react";
 import { api } from "../../convex/_generated/api";
-import { Ensured, signUpPath } from "./App";
+import { Ensured } from "./App";
+import { AuthForm } from "./AuthScreen";
 import { FullScreenLoader, SparkMark, initials, avatarColor } from "./ui";
 
 export default function InvitePage() {
@@ -57,11 +57,7 @@ export default function InvitePage() {
             <h1>{headline}</h1>
             <p className="invite-sub">Sign in to accept your invitation.</p>
           </div>
-          <SignIn
-            routing="hash"
-            signUpUrl={signUpPath(`/invite/${token}`)}
-            forceRedirectUrl={`${import.meta.env.BASE_URL}invite/${token}`}
-          />
+          <AuthForm intent="signin" />
         </div>
       </Unauthenticated>
       <Authenticated>

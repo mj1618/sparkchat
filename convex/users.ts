@@ -7,10 +7,13 @@ export const ensureUser = mutation({
   handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
-    const name =
+    const rawName =
       identity.name ??
       identity.nickname ??
       (identity.email ? identity.email.split("@")[0] : "Someone");
+    // Our sign-up form collects one "name" field; when it holds a single
+    // word we store "." as the (required) Clerk last name. Strip it here.
+    const name = rawName.replace(/\s+\.$/, "");
     const existing = await ctx.db
       .query("users")
       .withIndex("by_token", (q) =>

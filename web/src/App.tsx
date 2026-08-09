@@ -6,9 +6,9 @@ import {
   AuthLoading,
   useMutation,
 } from "convex/react";
-import { SignIn, SignUp } from "@clerk/clerk-react";
 import { api } from "../../convex/_generated/api";
 import { FullScreenLoader, SparkMark } from "./ui";
+import AuthScreen from "./AuthScreen";
 import Home from "./Home";
 import WorkspacePage from "./WorkspacePage";
 import InvitePage from "./InvitePage";
@@ -51,30 +51,8 @@ function MainApp() {
   );
 }
 
-export function signUpPath(next?: string): string {
-  const base = `${import.meta.env.BASE_URL}signup`;
-  return next ? `${base}?next=${encodeURIComponent(next)}` : base;
-}
-
-export function AuthBrand() {
-  return (
-    <div className="auth-brand">
-      <SparkMark size={44} />
-      <div>
-        <div className="auth-title">Spark Chat</div>
-        <div className="auth-tagline">Team chat that just works</div>
-      </div>
-    </div>
-  );
-}
-
 function SignInScreen() {
-  return (
-    <div className="auth-screen">
-      <AuthBrand />
-      <SignIn routing="hash" signUpUrl={signUpPath()} />
-    </div>
-  );
+  return <AuthScreen intent="signin" />;
 }
 
 function SignUpScreen() {
@@ -87,14 +65,7 @@ function SignUpScreen() {
         <FullScreenLoader />
       </AuthLoading>
       <Unauthenticated>
-        <div className="auth-screen">
-          <AuthBrand />
-          <SignUp
-            routing="hash"
-            signInUrl={import.meta.env.BASE_URL + next.slice(1)}
-            forceRedirectUrl={import.meta.env.BASE_URL + next.slice(1)}
-          />
-        </div>
+        <AuthScreen intent="signup" />
       </Unauthenticated>
       <Authenticated>
         <Navigate to={next} replace />
