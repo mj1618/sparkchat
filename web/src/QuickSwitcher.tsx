@@ -9,7 +9,14 @@ import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { Avatar, HashIcon, LockIcon, SearchIcon, shortTime } from "./ui";
+import {
+  Avatar,
+  GlobeIcon,
+  HashIcon,
+  LockIcon,
+  SearchIcon,
+  shortTime,
+} from "./ui";
 
 type Channel = FunctionReturnType<typeof api.channels.listForWorkspace>[number];
 type Member = FunctionReturnType<typeof api.workspaces.members>[number];
@@ -160,7 +167,13 @@ export default function QuickSwitcher({
       return (
         <button key={key} {...common}>
           <span className="qs-glyph">
-            {item.channel.kind === "private" ? <LockIcon /> : <HashIcon />}
+            {item.channel.kind === "private" ? (
+              <LockIcon />
+            ) : item.channel.kind === "external" ? (
+              <GlobeIcon />
+            ) : (
+              <HashIcon />
+            )}
           </span>
           <span className="qs-name">{item.channel.name}</span>
           {item.channel.unreadCount > 0 && (

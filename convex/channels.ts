@@ -7,6 +7,7 @@ import {
   requireChannelAccess,
   getChannelMembership,
   isOnline,
+  channelPeerIds,
 } from "./helpers";
 
 const UNREAD_CAP = 99;
@@ -152,7 +153,10 @@ export const openDm = mutation({
     otherUserId: v.id("users"),
   },
   handler: async (ctx, { workspaceId, otherUserId }) => {
-    const { user } = await requireWorkspaceMember(ctx, workspaceId);
+    const { user, membership } = await requireWorkspaceMember(
+      ctx,
+      workspaceId
+    );
     const other = await ctx.db.get(otherUserId);
     if (!other) throw new Error("User not found");
     const otherMembership = await ctx.db
@@ -162,6 +166,16 @@ export const openDm = mutation({
       )
       .unique();
     if (!otherMembership) throw new Error("User is not in this workspace");
+    // If either side is a guest, they must already share a channel — guests
+    // can only DM people from their external chats, and vice versa.
+    if (
+      otherUserId !== user._id &&
+      (membership.role === "guest" || otherMembership.role === "guest")
+    ) {
+      const peers = await channelPeerIds(ctx, workspaceId, user._id);
+      if (!peers.has(otherUserId))
+        throw new Error("You can only message people from your shared chats");
+    }
 
     const ids = [user._id, otherUserId].sort();
     const dmKey = `${workspaceId}:${ids.join(":")}`;
@@ -219,7 +233,8 @@ export const get = query({
 /**
  * People in a channel, for the member-list popover. Public channels show
  * every workspace member (guests only if explicitly added); private/dm/
- * external channels show channelMembers.
+ * external channels show channelMembers. `external` marks workspace guests —
+ * the client's people in an external chat.
  */
 export const members = query({
   args: { channelId: v.id("channels") },
@@ -233,6 +248,7 @@ export const members = query({
       isBot: boolean;
       online: boolean;
       role: string | null;
+      external: boolean;
     }[] = [];
     const seen = new Set<string>();
     const wsMembers = await ctx.db
@@ -246,13 +262,15 @@ export const members = query({
       seen.add(userId);
       const user = await ctx.db.get(userId);
       if (!user) return;
+      const role = roleByUser.get(user._id) ?? null;
       out.push({
         userId: user._id,
         name: user.name,
         imageUrl: user.imageUrl,
         isBot: user.isBot ?? false,
         online: isOnline(user, now),
-        role: roleByUser.get(user._id) ?? null,
+        role,
+        external: role === "guest",
       });
     }
 

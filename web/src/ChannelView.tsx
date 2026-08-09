@@ -16,9 +16,13 @@ import type { Id } from "../../convex/_generated/dataModel";
 import {
   Avatar,
   CloseIcon,
+  CopyIcon,
   EmojiPlusIcon,
+  GlobeIcon,
   HashIcon,
+  LinkIcon,
   LockIcon,
+  Modal,
   PaperclipIcon,
   PencilIcon,
   PeopleIcon,
@@ -54,15 +58,24 @@ export default function ChannelView({
   const info = useQuery(api.channels.get, { channelId });
   const [threadId, setThreadId] = useState<Id<"messages"> | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const scrollerRef = useRef<() => void>(() => {});
 
   const dmUser = info?.dmOtherUser ?? summary?.dmOtherUser ?? null;
   const isDm = (info?.kind ?? summary?.kind) === "dm";
   const name = isDm ? dmUser?.name ?? "" : info?.name ?? summary?.name ?? "";
   const kind = info?.kind ?? summary?.kind ?? "channel";
+  const isExternal = kind === "external";
   const memberCount =
     kind === "channel" ? workspaceMemberCount : info?.memberCount ?? null;
   const composerTarget = isDm ? name : `#${name}`;
+
+  // External chats surface the client's people right in the header.
+  const extMembers = useQuery(
+    api.channels.members,
+    isExternal ? { channelId } : "skip"
+  );
+  const externalPeople = (extMembers ?? []).filter((m) => m.external);
 
   return (
     <main className="main">
@@ -82,9 +95,21 @@ export default function ChannelView({
           ) : (
             <div className="ch-title">
               <span className="ch-glyph">
-                {kind === "private" ? <LockIcon /> : <HashIcon size={16} />}
+                {kind === "private" ? (
+                  <LockIcon />
+                ) : isExternal ? (
+                  <GlobeIcon size={16} />
+                ) : (
+                  <HashIcon size={16} />
+                )}
               </span>
               <h1>{name}</h1>
+              {isExternal && (
+                <span className="ext-pill" title="People outside your workspace are in this chat">
+                  <GlobeIcon size={12} />
+                  <span>Shared externally</span>
+                </span>
+              )}
               <TopicControl
                 channelId={channelId}
                 topic={info?.topic ?? null}
@@ -94,6 +119,36 @@ export default function ChannelView({
           )}
           {!isDm && memberCount !== null && (
             <div className="ch-members-wrap">
+              {isExternal && externalPeople.length > 0 && (
+                <div
+                  className="avatar-stack"
+                  title={`External: ${externalPeople.map((m) => m.name).join(", ")}`}
+                >
+                  {externalPeople.slice(0, 5).map((m) => (
+                    <Avatar
+                      key={m.userId}
+                      name={m.name}
+                      imageUrl={m.imageUrl}
+                      size={22}
+                    />
+                  ))}
+                  {externalPeople.length > 5 && (
+                    <span className="avatar-stack-more">
+                      +{externalPeople.length - 5}
+                    </span>
+                  )}
+                </div>
+              )}
+              {isExternal && canManage && info && (
+                <button
+                  className="ch-share"
+                  title="Copy the share link"
+                  onClick={() => setShareOpen(true)}
+                >
+                  <LinkIcon />
+                  <span>Share link</span>
+                </button>
+              )}
               <button
                 className={`ch-members${membersOpen ? " open" : ""}`}
                 title="View members"
@@ -118,6 +173,9 @@ export default function ChannelView({
           channelId={channelId}
           channelName={name}
           isDm={isDm}
+          isExternal={isExternal}
+          canShare={isExternal && canManage}
+          onShare={() => setShareOpen(true)}
           onOpenThread={setThreadId}
           scrollerRef={scrollerRef}
         />
@@ -138,7 +196,84 @@ export default function ChannelView({
           onClose={() => setThreadId(null)}
         />
       )}
+
+      {shareOpen && info && (
+        <ShareLinkModal
+          workspaceId={info.workspaceId}
+          channelId={channelId}
+          channelName={name}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
     </main>
+  );
+}
+
+/**
+ * Copyable share link for an external chat. The backend hands back the same
+ * stable token every time, so this is safe to reopen whenever.
+ */
+function ShareLinkModal({
+  workspaceId,
+  channelId,
+  channelName,
+  onClose,
+}: {
+  workspaceId: Id<"workspaces">;
+  channelId: Id<"channels">;
+  channelName: string;
+  onClose: () => void;
+}) {
+  const createInvite = useMutation(api.invites.create);
+  const [link, setLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    createInvite({ workspaceId, channelId })
+      .then((token) => {
+        if (!cancelled)
+          setLink(
+            `${window.location.origin}${import.meta.env.BASE_URL}invite/${token}`
+          );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [createInvite, workspaceId, channelId]);
+
+  async function copy() {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // clipboard unavailable — the input is selectable
+    }
+  }
+
+  return (
+    <Modal title={`Share #${channelName}`} onClose={onClose}>
+      <p className="modal-sub">
+        Anyone with this link joins <strong>this chat only</strong> — they
+        won&rsquo;t see the rest of your workspace. One link covers their whole
+        team.
+      </p>
+      <div className="invite-row">
+        <input
+          className="input"
+          readOnly
+          value={link ?? "Generating link…"}
+          onFocus={(e) => e.currentTarget.select()}
+        />
+        <button className="btn btn-copy" onClick={() => void copy()} disabled={!link}>
+          <CopyIcon />
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -272,9 +407,11 @@ function MembersPopover({
                   title={m.online ? "Active now" : "Away"}
                 />
               )}
-              {(m.role === "owner" || m.role === "guest") && (
+              {m.external ? (
+                <span className="ext-tag">External</span>
+              ) : m.role === "owner" ? (
                 <span className="members-pop-role">{m.role}</span>
-              )}
+              ) : null}
             </div>
           ))
         )}
@@ -289,12 +426,18 @@ function MessageList({
   channelId,
   channelName,
   isDm,
+  isExternal = false,
+  canShare = false,
+  onShare,
   onOpenThread,
   scrollerRef,
 }: {
   channelId: Id<"channels">;
   channelName: string;
   isDm: boolean;
+  isExternal?: boolean;
+  canShare?: boolean;
+  onShare?: () => void;
   onOpenThread: (id: Id<"messages">) => void;
   scrollerRef: MutableRefObject<() => void>;
 }) {
@@ -402,18 +545,42 @@ function MessageList({
       ) : emptyLoaded ? (
         <div className="empty-state">
           <div className="empty-icon">
-            {isDm ? <ThreadIcon /> : <HashIcon size={22} />}
+            {isDm ? (
+              <ThreadIcon />
+            ) : isExternal ? (
+              <GlobeIcon size={22} />
+            ) : (
+              <HashIcon size={22} />
+            )}
           </div>
-          <h2>
-            {isDm
-              ? `This is your conversation with ${channelName}`
-              : `This is the very beginning of #${channelName}`}
-          </h2>
-          <p>
-            {isDm
-              ? "Messages here are private between the two of you."
-              : "Send the first message to start the conversation."}
-          </p>
+          {canShare ? (
+            <>
+              <h2>Share the link with your client</h2>
+              <p>
+                Their whole team can join #{channelName} with one link —
+                they&rsquo;ll see this chat and nothing else.
+              </p>
+              <button className="btn empty-cta" onClick={onShare}>
+                <LinkIcon />
+                <span>Copy share link</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <h2>
+                {isDm
+                  ? `This is your conversation with ${channelName}`
+                  : `This is the very beginning of #${channelName}`}
+              </h2>
+              <p>
+                {isDm
+                  ? "Messages here are private between the two of you."
+                  : isExternal
+                    ? "Everyone here — your team and theirs — sees these messages instantly."
+                    : "Send the first message to start the conversation."}
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <>

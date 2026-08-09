@@ -249,6 +249,24 @@ export function HashIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+/** Globe with a slanted share arrow — marks externally shared chats. */
+export function GlobeIcon({ size = 14 }: { size?: number }) {
+  return (
+    <I size={size}>
+      <circle cx="8" cy="8" r="5.6" />
+      <path d="M2.4 8h11.2M8 2.4c-1.7 1.5-2.5 3.4-2.5 5.6S6.3 12.1 8 13.6c1.7-1.5 2.5-3.4 2.5-5.6S9.7 3.9 8 2.4z" />
+    </I>
+  );
+}
+
+export function ArrowUpRightIcon({ size = 14 }: { size?: number }) {
+  return (
+    <I size={size}>
+      <path d="M4.5 11.5 11.5 4.5M5.8 4.5h5.7v5.7" />
+    </I>
+  );
+}
+
 export function LinkIcon() {
   return (
     <I>

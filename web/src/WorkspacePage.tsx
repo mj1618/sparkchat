@@ -20,6 +20,7 @@ import {
   SparkMark,
   HashIcon,
   LockIcon,
+  GlobeIcon,
   PlusIcon,
   LinkIcon,
   CopyIcon,
@@ -56,7 +57,7 @@ export default function WorkspacePage() {
   const openDm = useMutation(api.channels.openDm);
 
   const [modal, setModal] = useState<
-    null | "create-channel" | "invite" | "create-workspace"
+    null | "create-channel" | "create-external" | "invite" | "create-workspace"
   >(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
@@ -111,7 +112,10 @@ export default function WorkspacePage() {
     return <FullScreenLoader />;
   }
 
-  const regularChannels = channels.filter((c) => c.kind !== "dm");
+  const regularChannels = channels.filter(
+    (c) => c.kind === "channel" || c.kind === "private"
+  );
+  const externalChannels = channels.filter((c) => c.kind === "external");
   const dms = channels.filter((c) => c.kind === "dm");
   const dmByUser = new Map(
     dms
@@ -188,29 +192,68 @@ export default function WorkspacePage() {
           <kbd>⌘K</kbd>
         </button>
         <div className="sb-scroll">
-          <div className="sb-section">
-            <div className="sb-section-head">
-              <span>Channels</span>
-              {!isGuest && (
+          {(regularChannels.length > 0 || !isGuest) && (
+            <div className="sb-section">
+              <div className="sb-section-head">
+                <span>Channels</span>
+                {!isGuest && (
+                  <button
+                    className="sb-section-add"
+                    title="Add a channel"
+                    onClick={() => setModal("create-channel")}
+                  >
+                    <PlusIcon />
+                  </button>
+                )}
+              </div>
+              {regularChannels.map((c) => (
+                <SidebarChannel
+                  key={c._id}
+                  channel={c}
+                  active={c._id === channelId}
+                  myName={me?.name ?? null}
+                  onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
+                />
+              ))}
+            </div>
+          )}
+
+          {(externalChannels.length > 0 || !isGuest) && (
+            <div className="sb-section">
+              <div className="sb-section-head">
+                <span>External chats</span>
+                {!isGuest && (
+                  <button
+                    className="sb-section-add"
+                    title="New external chat"
+                    onClick={() => setModal("create-external")}
+                  >
+                    <PlusIcon />
+                  </button>
+                )}
+              </div>
+              {externalChannels.map((c) => (
+                <SidebarChannel
+                  key={c._id}
+                  channel={c}
+                  active={c._id === channelId}
+                  myName={me?.name ?? null}
+                  onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
+                />
+              ))}
+              {externalChannels.length === 0 && !isGuest && (
                 <button
-                  className="sb-section-add"
-                  title="Add a channel"
-                  onClick={() => setModal("create-channel")}
+                  className="sb-item sb-item-hint"
+                  onClick={() => setModal("create-external")}
                 >
-                  <PlusIcon />
+                  <span className="sb-glyph">
+                    <PlusIcon />
+                  </span>
+                  <span className="sb-name">Chat with a client</span>
                 </button>
               )}
             </div>
-            {regularChannels.map((c) => (
-              <SidebarChannel
-                key={c._id}
-                channel={c}
-                active={c._id === channelId}
-                myName={me?.name ?? null}
-                onClick={() => navigate(`/w/${workspaceId}/c/${c._id}`)}
-              />
-            ))}
-          </div>
+          )}
 
           <div className="sb-section">
             <div className="sb-section-head">
@@ -304,6 +347,16 @@ export default function WorkspacePage() {
           }}
         />
       )}
+      {modal === "create-external" && (
+        <CreateExternalChatModal
+          workspaceId={workspaceId}
+          onClose={() => setModal(null)}
+          onDone={(id) => {
+            setModal(null);
+            navigate(`/w/${workspaceId}/c/${id}`);
+          }}
+        />
+      )}
       {modal === "invite" && (
         <InviteModal
           workspaceId={workspaceId}
@@ -376,7 +429,13 @@ function SidebarChannel({
       onClick={onClick}
     >
       <span className="sb-glyph">
-        {channel.kind === "private" ? <LockIcon /> : <HashIcon />}
+        {channel.kind === "private" ? (
+          <LockIcon />
+        ) : channel.kind === "external" ? (
+          <GlobeIcon />
+        ) : (
+          <HashIcon />
+        )}
       </span>
       <span className="sb-name">{channel.name}</span>
       {unread > 0 && !active && (
@@ -455,6 +514,125 @@ function CreateChannelModal({
         </label>
         <button className="btn" type="submit" disabled={!name.trim() || busy}>
           {busy ? "Creating…" : "Create channel"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+/**
+ * Two-step "New external chat" flow: name it, then immediately get the one
+ * link that loops the whole client team into just this chat.
+ */
+function CreateExternalChatModal({
+  workspaceId,
+  onClose,
+  onDone,
+}: {
+  workspaceId: Id<"workspaces">;
+  onClose: () => void;
+  onDone: (id: Id<"channels">) => void;
+}) {
+  const createChannel = useMutation(api.channels.create);
+  const createInvite = useMutation(api.invites.create);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState<{
+    channelId: Id<"channels">;
+    link: string;
+  } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    try {
+      const channelId = await createChannel({
+        workspaceId,
+        name,
+        kind: "external",
+      });
+      const token = await createInvite({ workspaceId, channelId });
+      setCreated({
+        channelId,
+        link: `${window.location.origin}${import.meta.env.BASE_URL}invite/${token}`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy() {
+    if (!created) return;
+    try {
+      await navigator.clipboard.writeText(created.link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // clipboard unavailable — the input is selectable
+    }
+  }
+
+  if (created) {
+    return (
+      <Modal title="Your external chat is ready" onClose={() => onDone(created.channelId)}>
+        <p className="modal-sub">
+          Send this link to your client. Anyone with it joins{" "}
+          <strong>this chat only</strong> — they won&rsquo;t see the rest of
+          your workspace.
+        </p>
+        <div className="invite-row">
+          <input
+            className="input"
+            readOnly
+            value={created.link}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <button className="btn btn-copy" onClick={() => void copy()}>
+            <CopyIcon />
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+        <p className="modal-footnote">
+          One link covers their whole team — everyone who opens it lands in{" "}
+          <strong>#{name.trim().toLowerCase().replace(/\s+/g, "-")}</strong> as
+          a guest.
+        </p>
+        <button className="btn" onClick={() => onDone(created.channelId)}>
+          Open the chat
+        </button>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title="New external chat" onClose={onClose}>
+      <p className="modal-sub">
+        A shared chat for working with people outside your team — a client, a
+        contractor, a partner. They&rsquo;ll see only this chat, never your
+        other channels.
+      </p>
+      <form className="stack" onSubmit={submit}>
+        <label className="field-label" htmlFor="ext-name">
+          Name
+        </label>
+        <div className="input-hash">
+          <span aria-hidden="true">
+            <GlobeIcon />
+          </span>
+          <input
+            id="ext-name"
+            className="input"
+            placeholder="e.g. hendersons-renovation"
+            value={name}
+            maxLength={40}
+            autoFocus
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <button className="btn" type="submit" disabled={!name.trim() || busy}>
+          {busy ? "Creating…" : "Create & get share link"}
         </button>
       </form>
     </Modal>

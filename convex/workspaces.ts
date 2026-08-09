@@ -1,6 +1,11 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
-import { requireUser, requireWorkspaceMember, isOnline } from "./helpers";
+import {
+  requireUser,
+  requireWorkspaceMember,
+  isOnline,
+  channelPeerIds,
+} from "./helpers";
 
 /** Create a workspace; creator becomes owner; seeds #general. */
 export const create = mutation({
@@ -69,18 +74,30 @@ export const get = query({
   },
 });
 
-/** All members of the workspace with user docs + online flag. */
+/**
+ * All members of the workspace with user docs + online flag.
+ * Guests only see people who share a channel with them — the rest of the
+ * workspace's roster is invisible to external collaborators.
+ */
 export const members = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, { workspaceId }) => {
-    await requireWorkspaceMember(ctx, workspaceId);
+    const { user, membership } = await requireWorkspaceMember(
+      ctx,
+      workspaceId
+    );
     const rows = await ctx.db
       .query("members")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
       .collect();
+    const visibleTo =
+      membership.role === "guest"
+        ? await channelPeerIds(ctx, workspaceId, user._id)
+        : null;
     const now = Date.now();
     const out = [];
     for (const m of rows) {
+      if (visibleTo && !visibleTo.has(m.userId)) continue;
       const user = await ctx.db.get(m.userId);
       if (!user) continue;
       out.push({

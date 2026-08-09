@@ -1,6 +1,10 @@
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
-import { requireWorkspaceMember, getWorkspaceMembership } from "./helpers";
+import {
+  requireWorkspaceMember,
+  getWorkspaceMembership,
+  getChannelMembership,
+} from "./helpers";
 
 function generateToken(): string {
   // URL-safe, unguessable. Invite URL: <app>/invite/<token>
@@ -30,6 +34,21 @@ export const create = mutation({
         throw new Error("Channel not found in this workspace");
       if (channel.kind === "dm")
         throw new Error("Cannot create invites for DMs");
+      // Only people in the channel may share it.
+      if (channel.kind !== "channel") {
+        const cm = await getChannelMembership(ctx, channelId, user._id);
+        if (!cm) throw new Error("Join the channel before sharing it");
+      }
+      // One stable link per channel: reuse the existing active invite so the
+      // owner can re-copy it any time and every joiner uses the same URL.
+      const existing = await ctx.db
+        .query("invites")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+        .collect();
+      const active = existing.find(
+        (i) => i.channelId === channelId && !i.revoked
+      );
+      if (active) return active.token;
     }
     const token = generateToken();
     await ctx.db.insert("invites", {

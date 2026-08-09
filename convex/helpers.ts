@@ -88,6 +88,33 @@ export async function requireChannelAccess(
   return { user, channel, membership, channelMembership };
 }
 
+/**
+ * User ids that share at least one channel (of any kind) in this workspace
+ * with the given user — always includes the user themself. Used to scope
+ * what guests can see: guests only "know about" people in their channels.
+ */
+export async function channelPeerIds(
+  ctx: Ctx,
+  workspaceId: Id<"workspaces">,
+  userId: Id<"users">
+): Promise<Set<Id<"users">>> {
+  const peers = new Set<Id<"users">>([userId]);
+  const mine = await ctx.db
+    .query("channelMembers")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+  for (const cm of mine) {
+    const channel = await ctx.db.get(cm.channelId);
+    if (!channel || channel.workspaceId !== workspaceId) continue;
+    const rows = await ctx.db
+      .query("channelMembers")
+      .withIndex("by_channel", (q) => q.eq("channelId", cm.channelId))
+      .collect();
+    for (const r of rows) peers.add(r.userId);
+  }
+  return peers;
+}
+
 export const ONLINE_WINDOW_MS = 60_000;
 
 export function isOnline(user: Doc<"users">, now: number): boolean {
