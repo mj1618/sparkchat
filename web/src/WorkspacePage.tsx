@@ -47,7 +47,61 @@ function workspaceTileColor(id: string): string {
   return `hsl(${h % 360} 42% 38%)`;
 }
 
+/**
+ * Route wrapper: if the viewer loses access to the whole workspace while
+ * inside it (e.g. a revoked guest whose last shared chat was removed), the
+ * workspace queries start throwing — show a calm access screen instead of
+ * the generic crash card. Keyed by workspace so switching resets it.
+ */
 export default function WorkspacePage({ view }: { view?: "bots" } = {}) {
+  const params = useParams();
+  return (
+    <WorkspaceErrorBoundary
+      key={params.workspaceId}
+      fallback={
+        <div className="screen-center">
+          <div className="error-card">
+            <SparkMark size={36} />
+            <h1>You no longer have access to this workspace</h1>
+            <p>
+              Your access may have been removed, or the link is out of date.
+              If someone shared a chat with you, ask them for a fresh invite
+              link.
+            </p>
+            <button
+              className="btn"
+              onClick={() => {
+                window.location.href = import.meta.env.BASE_URL;
+              }}
+            >
+              Go to your workspaces
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <WorkspacePageInner view={view} />
+    </WorkspaceErrorBoundary>
+  );
+}
+
+class WorkspaceErrorBoundary extends Component<
+  { fallback: ReactNode; children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) return this.props.fallback;
+    return this.props.children;
+  }
+}
+
+function WorkspacePageInner({ view }: { view?: "bots" } = {}) {
   const params = useParams();
   const workspaceId = params.workspaceId as Id<"workspaces">;
   const channelId = params.channelId as Id<"channels"> | undefined;
