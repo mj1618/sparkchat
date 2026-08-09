@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -12,10 +12,12 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { StatusBar } from "expo-status-bar";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import tw, { avatarColor, initials } from "./theme";
+import { EMOJI, QUICK_REACTIONS, searchEmoji } from "./emoji";
 
 type Reaction = { emoji: string; count: number; mine: boolean; users: string[] };
 type Message = {
@@ -34,7 +36,6 @@ type Message = {
   fileUrl?: string | null;
 };
 
-const QUICK_EMOJI = ["👍", "❤️", "😂", "🎉", "👀", "✅"];
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 function sameDay(a: number, b: number) {
@@ -66,11 +67,31 @@ function timeLabel(t: number): string {
   });
 }
 
+/** Compact "7:46" for the 36pt gutter next to grouped messages. */
+function shortTime(t: number): string {
+  const d = new Date(t);
+  const h = d.getHours() % 12 || 12;
+  return `${h}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function lastSeenLabel(lastSeenAt: number | undefined): string {
+  if (!lastSeenAt) return "Away";
+  const mins = Math.floor((Date.now() - lastSeenAt) / 60_000);
+  if (mins < 1) return "Active now";
+  if (mins < 60) return `Last seen ${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Last seen ${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `Last seen ${days}d ago`;
+}
+
 export default function ChatScreen({
   channelId,
+  initialUnread = 0,
   onBack,
 }: {
   channelId: Id<"channels">;
+  initialUnread?: number;
   onBack: () => void;
 }) {
   const channel = useQuery(api.channels.get, { channelId });
@@ -88,10 +109,30 @@ export default function ChatScreen({
 
   const [draft, setDraft] = useState("");
   const [reactTarget, setReactTarget] = useState<Message | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<Message | null>(null);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [revealedTimeId, setRevealedTimeId] = useState<string | null>(null);
   const lastTypingSent = useRef(0);
+  const listRef = useRef<FlatList<Message>>(null);
 
   const messages = (results ?? []) as Message[];
   const newestId = messages[0]?._id;
+
+  // DM presence for the header ("Active now" / "Last seen …").
+  const isDm = channel?.kind === "dm";
+  const wsMembers = useQuery(
+    api.workspaces.members,
+    isDm && channel ? { workspaceId: channel.workspaceId } : "skip"
+  );
+  const dmPeer =
+    isDm && channel?.dmOtherUser
+      ? wsMembers?.find((m) => m.userId === channel.dmOtherUser!.userId)
+      : undefined;
+  const dmPresence = isDm
+    ? (dmPeer?.online ?? channel?.dmOtherUser?.online)
+      ? "Active now"
+      : lastSeenLabel(dmPeer?.lastSeenAt)
+    : null;
 
   // Mark read on open and whenever the newest message changes (screen focused).
   useEffect(() => {
@@ -104,6 +145,64 @@ export default function ChatScreen({
       void clearTyping({ channelId });
     };
   }, [channelId, clearTyping]);
+
+  // ---- "New messages" divider: anchor to the first unread, computed ONCE
+  // from the unread count captured before markRead ran. messages.list skips
+  // thread replies, and the badge skips mine/deleted, so counting mine/
+  // deleted-free rows from the newest end reproduces the badge exactly.
+  const [anchorId, setAnchorId] = useState<string | null>(null);
+  const anchorDone = useRef(false);
+  useEffect(() => {
+    if (anchorDone.current || status === "LoadingFirstPage") return;
+    anchorDone.current = true;
+    if (initialUnread <= 0 || messages.length === 0) return;
+    let count = 0;
+    let idx = -1;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m.mine || m.deleted) continue;
+      count++;
+      idx = i;
+      if (count >= initialUnread) break;
+    }
+    if (idx < 0) return;
+    setAnchorId(messages[idx]._id);
+    // Start scrolled to the divider (inverted list: higher viewPosition is
+    // closer to the top of the screen).
+    setTimeout(() => {
+      listRef.current?.scrollToIndex({
+        index: idx,
+        animated: false,
+        viewPosition: 0.8,
+      });
+    }, 80);
+  }, [status, initialUnread, messages]);
+
+  // ---- Grouping: a message joins the group when the author matches AND it
+  // is within 5 min of the GROUP START (not merely the previous message).
+  const groupedById = useMemo(() => {
+    const map = new Map<string, boolean>();
+    let groupAuthor: string | null = null;
+    let groupStart = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      const older = messages[i + 1];
+      const newDay = !older || !sameDay(older._creationTime, m._creationTime);
+      const canGroup =
+        !newDay &&
+        !!older &&
+        !older.system &&
+        !m.system &&
+        groupAuthor === m.authorId &&
+        m._creationTime - groupStart < GROUP_WINDOW_MS;
+      map.set(m._id, canGroup);
+      if (!canGroup) {
+        groupAuthor = m.system ? null : m.authorId;
+        groupStart = m._creationTime;
+      }
+    }
+    return map;
+  }, [messages]);
 
   const onChangeDraft = useCallback(
     (text: string) => {
@@ -129,29 +228,34 @@ export default function ChatScreen({
     }
   }
 
+  function react(message: Message, emoji: string) {
+    setReactTarget(null);
+    setPickerTarget(null);
+    setPickerQuery("");
+    void toggleReaction({ messageId: message._id, emoji });
+  }
+
   const title =
-    channel === undefined
+    channel == null
       ? ""
       : channel.kind === "dm"
         ? (channel.dmOtherUser?.name ?? "Direct message")
         : `${channel.kind === "private" ? "🔒 " : channel.kind === "external" ? "⇄ " : "#"}${channel.name}`;
 
+  const filteredEmoji = pickerQuery.trim() ? searchEmoji(pickerQuery) : EMOJI;
+
   function renderItem({ item, index }: { item: Message; index: number }) {
     // List is inverted: index+1 is the OLDER neighbor.
     const older = messages[index + 1];
     const isNewDay = !older || !sameDay(older._creationTime, item._creationTime);
-    const grouped =
-      !isNewDay &&
-      older &&
-      !older.system &&
-      !item.system &&
-      older.authorId === item.authorId &&
-      item._creationTime - older._creationTime < GROUP_WINDOW_MS;
+    const grouped = groupedById.get(item._id) ?? false;
+    const isFirstUnread = anchorId !== null && item._id === anchorId;
 
     if (item.system) {
       return (
         <View>
           {isNewDay && <DayDivider t={item._creationTime} />}
+          {isFirstUnread && <NewMessagesDivider />}
           <Text style={tw`text-center text-[13px] text-muted py-1.5 px-4`}>
             {item.text}
           </Text>
@@ -160,11 +264,18 @@ export default function ChatScreen({
     }
 
     const isImage = item.fileType?.startsWith("image/") && item.fileUrl;
+    const timeRevealed = revealedTimeId === item._id;
 
     return (
       <View>
         {isNewDay && <DayDivider t={item._creationTime} />}
+        {isFirstUnread && <NewMessagesDivider />}
         <Pressable
+          accessible={false}
+          onPress={() =>
+            grouped &&
+            setRevealedTimeId((cur) => (cur === item._id ? null : item._id))
+          }
           onLongPress={() => !item.deleted && setReactTarget(item)}
           style={({ pressed }) => [
             tw`px-4 ${grouped ? "py-0.5" : "pt-2.5 pb-0.5"}`,
@@ -173,7 +284,13 @@ export default function ChatScreen({
         >
           <View style={tw`flex-row`}>
             {grouped ? (
-              <View style={tw`w-9 mr-2.5`} />
+              <View style={tw`w-9 mr-2.5 items-end justify-center`}>
+                {timeRevealed && (
+                  <Text style={tw`text-[10px] text-faint`}>
+                    {shortTime(item._creationTime)}
+                  </Text>
+                )}
+              </View>
             ) : item.author.imageUrl ? (
               <Image
                 source={{ uri: item.author.imageUrl }}
@@ -228,7 +345,7 @@ export default function ChatScreen({
                       resizeMode="cover"
                     />
                   ) : item.fileName ? (
-                    <View style={tw`flex-row items-center bg-sidebar border border-line rounded-lg px-3 py-2 mt-1.5 self-start`}>
+                    <View style={tw`flex-row items-center bg-paper border border-line rounded-lg px-3 py-2 mt-1.5 self-start`}>
                       <Text style={tw`text-[16px] mr-2`}>📄</Text>
                       <Text style={tw`text-[14px] text-ink-2 max-w-[220px]`} numberOfLines={1}>
                         {item.fileName}
@@ -236,22 +353,20 @@ export default function ChatScreen({
                     </View>
                   ) : null}
                   {item.reactions.length > 0 && (
-                    <View style={tw`flex-row flex-wrap mt-1`}>
+                    <View style={tw`flex-row flex-wrap mt-1.5 items-center`}>
                       {item.reactions.map((r) => (
                         <TouchableOpacity
                           key={r.emoji}
-                          style={tw`flex-row items-center rounded-full px-2 py-0.5 mr-1.5 mb-1 border ${
+                          style={tw`flex-row items-center rounded-full min-h-[32px] px-2.5 mr-1.5 mb-1.5 border ${
                             r.mine
                               ? "bg-accent-softer border-accent"
-                              : "bg-sidebar border-line"
+                              : "bg-paper border-line"
                           }`}
-                          onPress={() =>
-                            void toggleReaction({ messageId: item._id, emoji: r.emoji })
-                          }
+                          onPress={() => react(item, r.emoji)}
                         >
-                          <Text style={tw`text-[14px] mr-1`}>{r.emoji}</Text>
+                          <Text style={tw`text-[15px] mr-1`}>{r.emoji}</Text>
                           <Text
-                            style={tw`text-[12px] font-semibold ${
+                            style={tw`text-[13px] font-semibold ${
                               r.mine ? "text-accent" : "text-muted"
                             }`}
                           >
@@ -259,6 +374,14 @@ export default function ChatScreen({
                           </Text>
                         </TouchableOpacity>
                       ))}
+                      {/* Always-present add-reaction chip */}
+                      <TouchableOpacity
+                        style={tw`rounded-full min-h-[32px] min-w-[40px] px-2.5 mb-1.5 border border-line bg-paper items-center justify-center`}
+                        onPress={() => setPickerTarget(item)}
+                        accessibilityLabel="Add reaction"
+                      >
+                        <Text style={tw`text-[15px] text-muted font-semibold`}>＋</Text>
+                      </TouchableOpacity>
                     </View>
                   )}
                 </>
@@ -272,9 +395,13 @@ export default function ChatScreen({
 
   return (
     <KeyboardAvoidingView
-      style={tw`flex-1 bg-paper`}
+      style={tw`flex-1 bg-sidebar`}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
+      {/* Light status bar over the dark rail header; flips to dark while a
+          full-screen light sheet (emoji picker) is up. */}
+      <StatusBar style={pickerTarget ? "dark" : "light"} />
+
       {/* Header */}
       <View style={tw`bg-rail px-4 pt-14 pb-3.5 flex-row items-center`}>
         <TouchableOpacity
@@ -287,11 +414,22 @@ export default function ChatScreen({
           <Text style={tw`text-white text-[17px] font-bold`} numberOfLines={1}>
             {title}
           </Text>
-          {!!channel?.topic && (
+          {isDm && dmPresence ? (
+            <View style={tw`flex-row items-center`}>
+              <View
+                style={tw`w-2 h-2 rounded-full mr-1.5 ${
+                  dmPresence === "Active now" ? "bg-green" : "bg-[#5A5666]"
+                }`}
+              />
+              <Text style={tw`text-[#B5B1C4] text-[12px]`} numberOfLines={1}>
+                {dmPresence}
+              </Text>
+            </View>
+          ) : channel?.topic ? (
             <Text style={tw`text-[#B5B1C4] text-[12px]`} numberOfLines={1}>
               {channel.topic}
             </Text>
-          )}
+          ) : null}
         </View>
       </View>
 
@@ -312,6 +450,7 @@ export default function ChatScreen({
         </View>
       ) : (
         <FlatList
+          ref={listRef}
           inverted
           data={messages}
           keyExtractor={(m) => m._id}
@@ -321,6 +460,19 @@ export default function ChatScreen({
             if (status === "CanLoadMore") loadMore(40);
           }}
           onEndReachedThreshold={0.4}
+          onScrollToIndexFailed={(info) => {
+            listRef.current?.scrollToOffset({
+              offset: info.averageItemLength * info.index,
+              animated: false,
+            });
+            setTimeout(() => {
+              listRef.current?.scrollToIndex({
+                index: info.index,
+                animated: false,
+                viewPosition: 0.8,
+              });
+            }, 150);
+          }}
           ListFooterComponent={
             status === "LoadingMore" ? (
               <ActivityIndicator color="#E8590C" style={tw`my-3`} />
@@ -342,8 +494,11 @@ export default function ChatScreen({
       {/* Composer */}
       <View style={tw`flex-row items-end border-t border-line px-3 py-2.5 pb-8 bg-paper`}>
         <TextInput
-          style={tw`flex-1 border border-line rounded-xl bg-sidebar px-3.5 py-2.5 text-[16px] text-ink max-h-28 mr-2.5`}
-          placeholder={channel ? `Message ${channel.kind === "dm" ? title : title}` : "Message"}
+          style={[
+            tw`flex-1 border border-line rounded-xl bg-sidebar px-3.5 py-2.5 text-[16px] text-ink max-h-28 mr-2.5`,
+            { letterSpacing: 0 },
+          ]}
+          placeholder={channel ? `Message ${title}` : "Message"}
           placeholderTextColor="#A7A399"
           value={draft}
           onChangeText={onChangeDraft}
@@ -374,29 +529,106 @@ export default function ChatScreen({
         <Pressable
           style={tw`flex-1 bg-black/40 justify-end`}
           onPress={() => setReactTarget(null)}
+          accessible={false}
         >
           <View style={tw`bg-paper rounded-t-2xl px-5 pt-4 pb-10`}>
             <Text style={tw`text-[13px] text-muted mb-3`}>
               React to {reactTarget?.author.name}
             </Text>
             <View style={tw`flex-row justify-between`}>
-              {QUICK_EMOJI.map((emoji) => (
+              {QUICK_REACTIONS.map((emoji) => (
                 <TouchableOpacity
                   key={emoji}
                   style={tw`w-12 h-12 rounded-xl bg-sidebar items-center justify-center`}
-                  onPress={() => {
-                    const target = reactTarget;
-                    setReactTarget(null);
-                    if (target)
-                      void toggleReaction({ messageId: target._id, emoji });
-                  }}
+                  onPress={() => reactTarget && react(reactTarget, emoji)}
                 >
                   <Text style={tw`text-[26px]`}>{emoji}</Text>
                 </TouchableOpacity>
               ))}
+              <TouchableOpacity
+                style={tw`w-12 h-12 rounded-xl bg-sidebar border border-line items-center justify-center`}
+                onPress={() => {
+                  const target = reactTarget;
+                  setReactTarget(null);
+                  setPickerTarget(target);
+                }}
+                accessibilityLabel="More emoji"
+              >
+                <Text style={tw`text-[22px] text-muted`}>＋</Text>
+              </TouchableOpacity>
             </View>
           </View>
         </Pressable>
+      </Modal>
+
+      {/* Full emoji picker (full-screen sheet with search) */}
+      <Modal
+        visible={pickerTarget !== null}
+        animationType="slide"
+        onRequestClose={() => {
+          setPickerTarget(null);
+          setPickerQuery("");
+        }}
+      >
+        <View style={tw`flex-1 bg-paper pt-14`}>
+          <View style={tw`flex-row items-center px-5 pb-3`}>
+            <TouchableOpacity
+              style={tw`w-11 h-11 rounded-full bg-sidebar items-center justify-center mr-3`}
+              onPress={() => {
+                setPickerTarget(null);
+                setPickerQuery("");
+              }}
+              accessibilityLabel="Close"
+            >
+              <Text style={tw`text-[17px] text-ink-2 font-semibold`}>✕</Text>
+            </TouchableOpacity>
+            <View style={tw`flex-1`}>
+              <Text style={tw`text-[18px] font-bold text-ink`}>Add a reaction</Text>
+              {!!pickerTarget && (
+                <Text style={tw`text-[12px] text-muted`} numberOfLines={1}>
+                  to {pickerTarget.author.name}
+                  {pickerTarget.text ? `: ${pickerTarget.text}` : ""}
+                </Text>
+              )}
+            </View>
+          </View>
+          <View style={tw`px-5 pb-3`}>
+            <TextInput
+              style={[
+                tw`border border-line rounded-lg bg-sidebar px-3.5 py-2.5 text-[16px] text-ink`,
+                { letterSpacing: 0 },
+              ]}
+              placeholder="Search emoji"
+              placeholderTextColor="#A7A399"
+              value={pickerQuery}
+              onChangeText={setPickerQuery}
+              autoCapitalize="none"
+              autoCorrect={false}
+              clearButtonMode="while-editing"
+            />
+          </View>
+          <FlatList
+            data={filteredEmoji as Array<readonly [string, string]>}
+            keyExtractor={([ch]) => ch}
+            numColumns={7}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={tw`px-3 pb-10`}
+            ListEmptyComponent={
+              <Text style={tw`text-center text-[14px] text-muted mt-8`}>
+                No emoji match "{pickerQuery.trim()}"
+              </Text>
+            }
+            renderItem={({ item: [ch, name] }) => (
+              <TouchableOpacity
+                style={tw`w-[53px] h-[48px] items-center justify-center`}
+                onPress={() => pickerTarget && react(pickerTarget, ch)}
+                accessibilityLabel={name}
+              >
+                <Text style={tw`text-[28px]`}>{ch}</Text>
+              </TouchableOpacity>
+            )}
+          />
+        </View>
       </Modal>
     </KeyboardAvoidingView>
   );
@@ -410,6 +642,18 @@ function DayDivider({ t }: { t: number }) {
         {dayLabel(t)}
       </Text>
       <View style={tw`flex-1 h-px bg-line`} />
+    </View>
+  );
+}
+
+function NewMessagesDivider() {
+  return (
+    <View style={tw`flex-row items-center px-4 py-1.5`}>
+      <View style={tw`flex-1 h-px bg-accent`} />
+      <Text style={tw`text-[11px] font-bold text-accent mx-3 uppercase tracking-wide`}>
+        New messages
+      </Text>
+      <View style={tw`flex-1 h-px bg-accent`} />
     </View>
   );
 }

@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { StatusBar } from "expo-status-bar";
 import { useMutation, useQuery } from "convex/react";
 import { useClerk } from "@clerk/clerk-expo";
 import { api } from "../../convex/_generated/api";
@@ -47,6 +48,7 @@ export default function WorkspacesScreen({
       style={tw`flex-1 bg-sidebar`}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
+      <StatusBar style="light" />
       {/* Header */}
       <View
         style={tw`bg-rail px-5 pt-14 pb-4 flex-row items-center justify-between`}
@@ -121,7 +123,13 @@ export default function WorkspacesScreen({
                   Workspace name
                 </Text>
                 <TextInput
-                  style={tw`border border-line rounded-md bg-paper px-3.5 py-3 text-[16px] text-ink`}
+                  // Explicit letterSpacing: Fabric recycles native TextInputs,
+                  // so without it this field can inherit the OTP input's wide
+                  // tracking and render a stretched placeholder.
+                  style={[
+                    tw`border border-line rounded-md bg-paper px-3.5 py-3 text-[16px] text-ink`,
+                    { letterSpacing: 0 },
+                  ]}
                   placeholder="e.g. Blue Door Bakery"
                   placeholderTextColor="#A7A399"
                   value={name}

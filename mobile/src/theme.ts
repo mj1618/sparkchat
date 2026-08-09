@@ -5,16 +5,19 @@ const tw = create(require("../tailwind.config.js"));
 
 export default tw;
 
-/** Deterministic avatar hue per name — matches the web app's vibe. */
+/**
+ * Deterministic avatar color per name — ported verbatim from web/src/ui.tsx
+ * (same palette, same hash) so a person's avatar matches across clients.
+ */
 const AVATAR_COLORS = [
+  "#B04A2F",
+  "#7D6544",
+  "#5C7350",
   "#41707E",
   "#6B5E8C",
-  "#8C5E6B",
-  "#5E8C6B",
-  "#7E6741",
-  "#41567E",
-  "#8C7A5E",
-  "#5E7A8C",
+  "#8C5470",
+  "#4E6E8E",
+  "#87684B",
 ];
 
 export function avatarColor(name: string): string {

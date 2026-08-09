@@ -27,7 +27,14 @@ const tokenCache = {
 type Route =
   | { name: "workspaces" }
   | { name: "channels"; workspaceId: Id<"workspaces"> }
-  | { name: "chat"; workspaceId: Id<"workspaces">; channelId: Id<"channels"> };
+  | {
+      name: "chat";
+      workspaceId: Id<"workspaces">;
+      channelId: Id<"channels">;
+      /** Unread count at the moment the channel was opened (anchors the
+       *  "New messages" divider). */
+      initialUnread: number;
+    };
 
 function SignedInApp() {
   const ensureUser = useMutation(api.users.ensureUser);
@@ -67,8 +74,16 @@ function SignedInApp() {
       return (
         <ChannelsScreen
           workspaceId={route.workspaceId}
-          onOpenChannel={(channelId) =>
-            setRoute({ name: "chat", workspaceId: route.workspaceId, channelId })
+          onOpenChannel={(channelId, initialUnread) =>
+            setRoute({
+              name: "chat",
+              workspaceId: route.workspaceId,
+              channelId,
+              initialUnread: initialUnread ?? 0,
+            })
+          }
+          onSelectWorkspace={(workspaceId) =>
+            setRoute({ name: "channels", workspaceId })
           }
           onSwitchWorkspace={() => setRoute({ name: "workspaces" })}
         />
@@ -77,6 +92,7 @@ function SignedInApp() {
       return (
         <ChatScreen
           channelId={route.channelId}
+          initialUnread={route.initialUnread}
           onBack={() =>
             setRoute({ name: "channels", workspaceId: route.workspaceId })
           }
@@ -104,7 +120,9 @@ export default function App() {
       tokenCache={tokenCache}
     >
       <ConvexProviderWithClerk client={convex} useAuth={useAuth}>
-        <StatusBar style="light" />
+        {/* Default: dark icons for the cream loading/auth screens. Screens
+            with a dark rail header mount their own light StatusBar. */}
+        <StatusBar style="dark" />
         <Gate />
       </ConvexProviderWithClerk>
     </ClerkProvider>

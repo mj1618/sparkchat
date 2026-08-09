@@ -32,12 +32,18 @@ Test accounts: any `*+clerk_test@example.com` email, OTP `424242`.
 - `src/clerkSignup.ts` — captcha bypass for the temporary Clerk dev instance
   (testing token from `<convex.site>/signup-token`), RN port of the web fix.
 - `src/WorkspacesScreen.tsx` — list + create workspace.
-- `src/ChannelsScreen.tsx` — sections (Channels / External chats / DMs),
-  unread badges, online dots, workspace switcher in header.
+- `src/ChannelsScreen.tsx` — sections (Channels / External chats / DMs) with
+  per-section "+" creation flows (channel w/ private toggle, external chat
+  w/ share link, DM member picker), unread badges, online dots, workspace
+  switcher sheet (list + create) from the header chip.
 - `src/ChatScreen.tsx` — paginated messages (`usePaginatedQuery`, inverted
-  list), author grouping + day dividers, BOT badges, reactions (tap chip to
-  toggle, long-press message for quick-react sheet), typing indicator,
-  markRead on focus/new messages, images inline + file chips, composer.
+  list), author grouping anchored to group start + day dividers, "New
+  messages" divider anchored to first unread, BOT badges, reactions (32pt
+  chips + always-present "+" chip, long-press quick row, full-screen
+  searchable emoji picker ported from web), DM header presence (Active
+  now / last seen), typing indicator, markRead on focus/new messages,
+  images inline + file chips, composer.
+- `src/emoji.ts` — curated emoji set ported from `web/src/emoji.tsx`.
 - `metro.config.js` — lets Metro resolve `../convex/_generated/api` (the
   backend API is imported by relative path, read-only, same as web).
 
