@@ -2,7 +2,55 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api } from "./_generated/api";
 
+// Convex runtime provides process.env; the web tsconfig (which type-checks
+// this folder through _generated/api) has no node types, so declare it.
+declare const process: { env: Record<string, string | undefined> };
+
 const http = httpRouter();
+
+/**
+ * Sign-up unblocking token.
+ *
+ * Our TEMPORARY Clerk development instance has bot protection that cannot be
+ * disabled from any API, and its invisible Turnstile challenge frequently
+ * never completes — leaving "Create your account" hung forever. Clerk's
+ * official escape hatch for an instance owner is a short-lived testing token
+ * (POST /v1/testing_tokens, dev instances only) that FAPI accepts in place of
+ * a captcha token. The web client fetches one here and attaches it to the
+ * sign-up request. Remove this route when the real production Clerk instance
+ * (with sensible bot protection) replaces helpful-owl-39.
+ */
+http.route({
+  path: "/signup-token",
+  method: "GET",
+  handler: httpAction(async () => {
+    const cors = {
+      "access-control-allow-origin": "*",
+      "content-type": "application/json",
+    };
+    const key = process.env.CLERK_SECRET_KEY;
+    if (!key) {
+      return new Response(JSON.stringify({ token: null }), {
+        status: 404,
+        headers: cors,
+      });
+    }
+    try {
+      const res = await fetch("https://api.clerk.com/v1/testing_tokens", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+      });
+      if (!res.ok) throw new Error(`clerk ${res.status}`);
+      const { token } = (await res.json()) as { token: string };
+      return new Response(JSON.stringify({ token }), { headers: cors });
+    } catch {
+      return new Response(JSON.stringify({ token: null }), {
+        status: 502,
+        headers: cors,
+      });
+    }
+  }),
+});
 
 http.route({
   path: "/progress.json",

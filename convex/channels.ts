@@ -217,6 +217,78 @@ export const get = query({
 });
 
 /**
+ * People in a channel, for the member-list popover. Public channels show
+ * every workspace member (guests only if explicitly added); private/dm/
+ * external channels show channelMembers.
+ */
+export const members = query({
+  args: { channelId: v.id("channels") },
+  handler: async (ctx, { channelId }) => {
+    const { channel } = await requireChannelAccess(ctx, channelId);
+    const now = Date.now();
+    const out: {
+      userId: Id<"users">;
+      name: string;
+      imageUrl?: string;
+      isBot: boolean;
+      online: boolean;
+      role: string | null;
+    }[] = [];
+    const seen = new Set<string>();
+    const wsMembers = await ctx.db
+      .query("members")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", channel.workspaceId))
+      .collect();
+    const roleByUser = new Map(wsMembers.map((m) => [m.userId, m.role]));
+
+    async function push(userId: Id<"users">) {
+      if (seen.has(userId)) return;
+      seen.add(userId);
+      const user = await ctx.db.get(userId);
+      if (!user) return;
+      out.push({
+        userId: user._id,
+        name: user.name,
+        imageUrl: user.imageUrl,
+        isBot: user.isBot ?? false,
+        online: isOnline(user, now),
+        role: roleByUser.get(user._id) ?? null,
+      });
+    }
+
+    if (channel.kind === "channel") {
+      for (const m of wsMembers) {
+        if (m.role === "guest") continue; // guests need an explicit row
+        await push(m.userId);
+      }
+    }
+    const rows = await ctx.db
+      .query("channelMembers")
+      .withIndex("by_channel", (q) => q.eq("channelId", channelId))
+      .collect();
+    for (const r of rows) await push(r.userId);
+
+    return out.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  },
+});
+
+/** Set (or clear) a channel topic. Any non-guest member may edit it. */
+export const setTopic = mutation({
+  args: { channelId: v.id("channels"), topic: v.string() },
+  handler: async (ctx, { channelId, topic }) => {
+    const { channel, membership } = await requireChannelAccess(ctx, channelId);
+    if (channel.kind === "dm") throw new Error("DMs don't have topics");
+    if (membership.role === "guest" || membership.role === "bot")
+      throw new Error("Guests can't edit the topic");
+    const clean = topic.trim().slice(0, 120);
+    await ctx.db.patch(channelId, { topic: clean || undefined });
+  },
+});
+
+/**
  * Mark channel read now. For public channels this lazily creates my
  * channelMembers row (used only for read-tracking).
  */

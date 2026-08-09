@@ -74,7 +74,11 @@ export default defineSchema({
     system: v.optional(v.boolean()), // "X joined" etc.
   })
     .index("by_channel", ["channelId"])
-    .index("by_parent", ["parentId"]),
+    .index("by_parent", ["parentId"])
+    .searchIndex("search_text", {
+      searchField: "text",
+      filterFields: ["channelId"],
+    }),
 
   reactions: defineTable({
     messageId: v.id("messages"),

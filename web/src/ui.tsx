@@ -41,6 +41,24 @@ export function avatarColor(name: string): string {
   return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
 
+/**
+ * Clerk's placeholder avatars (img.clerk.com payload {"type":"default"})
+ * make everyone the same generic face — treat them as "no image" so our
+ * per-user colored initials render instead. The backend also strips these,
+ * but old rows may still carry one.
+ */
+function isDefaultClerkImage(url: string): boolean {
+  const m = url.match(/^https:\/\/img\.clerk\.com\/([A-Za-z0-9_-]+={0,2})/);
+  if (!m) return false;
+  try {
+    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(atob(b64)) as { type?: string };
+    return payload.type === "default";
+  } catch {
+    return false;
+  }
+}
+
 export function Avatar({
   name,
   imageUrl,
@@ -50,6 +68,7 @@ export function Avatar({
   imageUrl?: string | null;
   size?: number;
 }) {
+  if (imageUrl && isDefaultClerkImage(imageUrl)) imageUrl = null;
   if (imageUrl) {
     return (
       <img
@@ -62,6 +81,7 @@ export function Avatar({
       />
     );
   }
+  const label = size >= 28 ? initials(name) : (name.trim()[0] ?? "?").toUpperCase();
   return (
     <span
       className="avatar avatar-fallback"
@@ -69,11 +89,11 @@ export function Avatar({
         width: size,
         height: size,
         background: avatarColor(name),
-        fontSize: Math.round(size * 0.42),
+        fontSize: Math.round(size * (label.length > 1 ? 0.36 : 0.42)),
       }}
       aria-hidden="true"
     >
-      {(name.trim()[0] ?? "?").toUpperCase()}
+      {label}
     </span>
   );
 }
@@ -234,6 +254,33 @@ export function LinkIcon() {
     <I>
       <path d="M6.5 9.5a3 3 0 0 0 4.3.2l2-2a3 3 0 0 0-4.3-4.3l-1 1" />
       <path d="M9.5 6.5a3 3 0 0 0-4.3-.2l-2 2a3 3 0 0 0 4.3 4.3l1-1" />
+    </I>
+  );
+}
+
+export function SearchIcon({ size = 15 }: { size?: number }) {
+  return (
+    <I size={size}>
+      <circle cx="7" cy="7" r="4.4" />
+      <path d="M10.4 10.4 13.6 13.6" />
+    </I>
+  );
+}
+
+export function UserIcon() {
+  return (
+    <I>
+      <circle cx="8" cy="5.4" r="2.6" />
+      <path d="M3.2 13.4c.6-2.6 2.5-4 4.8-4s4.2 1.4 4.8 4" />
+    </I>
+  );
+}
+
+export function SignOutIcon() {
+  return (
+    <I>
+      <path d="M6.2 2.8H3.6a1 1 0 0 0-1 1v8.4a1 1 0 0 0 1 1h2.6" />
+      <path d="M10 5.2 12.8 8 10 10.8M12.6 8H6" />
     </I>
   );
 }

@@ -1,5 +1,4 @@
 import {
-  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -23,12 +22,14 @@ import {
   PaperclipIcon,
   PencilIcon,
   PeopleIcon,
+  PlusIcon,
   SendIcon,
   ThreadIcon,
   TrashIcon,
   dayLabel,
   shortTime,
 } from "./ui";
+import { renderMarkdown } from "./markdown";
 
 type Msg = FunctionReturnType<typeof api.messages.list>["page"][number];
 type ChannelSummary = FunctionReturnType<
@@ -42,13 +43,17 @@ export default function ChannelView({
   channelId,
   summary,
   workspaceMemberCount,
+  canManage = true,
 }: {
   channelId: Id<"channels">;
   summary: ChannelSummary | undefined;
   workspaceMemberCount: number;
+  /** false for guests — hides topic editing */
+  canManage?: boolean;
 }) {
   const info = useQuery(api.channels.get, { channelId });
   const [threadId, setThreadId] = useState<Id<"messages"> | null>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
   const scrollerRef = useRef<() => void>(() => {});
 
   const dmUser = info?.dmOtherUser ?? summary?.dmOtherUser ?? null;
@@ -80,17 +85,31 @@ export default function ChannelView({
                 {kind === "private" ? <LockIcon /> : <HashIcon size={16} />}
               </span>
               <h1>{name}</h1>
-              {info?.topic ? (
-                <span className="ch-topic" title={info.topic}>
-                  {info.topic}
-                </span>
-              ) : null}
+              <TopicControl
+                channelId={channelId}
+                topic={info?.topic ?? null}
+                canEdit={canManage}
+              />
             </div>
           )}
           {!isDm && memberCount !== null && (
-            <div className="ch-members" title="Members">
-              <PeopleIcon />
-              <span>{memberCount}</span>
+            <div className="ch-members-wrap">
+              <button
+                className={`ch-members${membersOpen ? " open" : ""}`}
+                title="View members"
+                aria-expanded={membersOpen}
+                onClick={() => setMembersOpen((v) => !v)}
+              >
+                <PeopleIcon />
+                <span>{memberCount}</span>
+              </button>
+              {membersOpen && (
+                <MembersPopover
+                  channelId={channelId}
+                  channelName={kind === "dm" ? name : `#${name}`}
+                  onClose={() => setMembersOpen(false)}
+                />
+              )}
             </div>
           )}
         </header>
@@ -120,6 +139,147 @@ export default function ChannelView({
         />
       )}
     </main>
+  );
+}
+
+/* ================= Channel header extras ================= */
+
+function TopicControl({
+  channelId,
+  topic,
+  canEdit,
+}: {
+  channelId: Id<"channels">;
+  topic: string | null;
+  canEdit: boolean;
+}) {
+  const setTopic = useMutation(api.channels.setTopic);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+
+  function start() {
+    if (!canEdit) return;
+    setDraft(topic ?? "");
+    setEditing(true);
+  }
+
+  async function save() {
+    setEditing(false);
+    const clean = draft.trim();
+    if (clean === (topic ?? "")) return;
+    try {
+      await setTopic({ channelId, topic: clean });
+    } catch {
+      /* keep old topic */
+    }
+  }
+
+  if (editing) {
+    return (
+      <input
+        className="ch-topic-input"
+        value={draft}
+        placeholder="Add a topic"
+        maxLength={120}
+        autoFocus
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => void save()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void save();
+          else if (e.key === "Escape") setEditing(false);
+        }}
+      />
+    );
+  }
+  if (topic) {
+    return canEdit ? (
+      <button
+        className="ch-topic ch-topic-btn"
+        title="Edit topic"
+        onClick={start}
+      >
+        {topic}
+      </button>
+    ) : (
+      <span className="ch-topic" title={topic}>
+        {topic}
+      </span>
+    );
+  }
+  if (!canEdit) return null;
+  return (
+    <button className="ch-topic-add" onClick={start}>
+      <PlusIcon />
+      <span>Add a topic</span>
+    </button>
+  );
+}
+
+function MembersPopover({
+  channelId,
+  channelName,
+  onClose,
+}: {
+  channelId: Id<"channels">;
+  channelName: string;
+  onClose: () => void;
+}) {
+  const members = useQuery(api.channels.members, { channelId });
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function onDown(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    }
+    function onKey(e: globalThis.KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    // Defer so the opening click doesn't immediately close it.
+    const t = setTimeout(() => {
+      document.addEventListener("mousedown", onDown);
+      document.addEventListener("keydown", onKey);
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+
+  return (
+    <div className="members-pop" ref={ref} role="dialog" aria-label="Members">
+      <div className="members-pop-head">
+        <span>Members of {channelName}</span>
+        <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <CloseIcon />
+        </button>
+      </div>
+      <div className="members-pop-list">
+        {members === undefined ? (
+          <div className="msg-loading">
+            <div className="spinner spinner-sm" />
+          </div>
+        ) : (
+          members.map((m) => (
+            <div className="members-pop-row" key={m.userId}>
+              <Avatar name={m.name} imageUrl={m.imageUrl} size={26} />
+              <span className="members-pop-name">{m.name}</span>
+              {m.isBot ? (
+                <span className="bot-tag">BOT</span>
+              ) : (
+                <span
+                  className={`presence${m.online ? " online" : ""}`}
+                  title={m.online ? "Active now" : "Away"}
+                />
+              )}
+              {(m.role === "owner" || m.role === "guest") && (
+                <span className="members-pop-role">{m.role}</span>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -281,19 +441,6 @@ function MessageList({
 
 /* ================= Message row ================= */
 
-function linkify(text: string): ReactNode {
-  const parts = text.split(/(https?:\/\/[^\s<>"]+)/g);
-  return parts.map((part, i) =>
-    /^https?:\/\//.test(part) ? (
-      <a key={i} href={part} target="_blank" rel="noreferrer noopener">
-        {part}
-      </a>
-    ) : (
-      <Fragment key={i}>{part}</Fragment>
-    )
-  );
-}
-
 export function MessageRow({
   m,
   grouped,
@@ -404,7 +551,7 @@ export function MessageRow({
           <>
             {m.text && (
               <div className="msg-text">
-                {linkify(m.text)}
+                {renderMarkdown(m.text)}
                 {m.editedAt !== undefined && (
                   <span className="edited">(edited)</span>
                 )}

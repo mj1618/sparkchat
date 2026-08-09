@@ -1,6 +1,7 @@
-import { useRef, useState, type FormEvent } from "react";
-import { useSignIn, useSignUp } from "@clerk/clerk-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useClerk, useSignIn, useSignUp } from "@clerk/clerk-react";
 import { SparkMark, HashIcon } from "./ui";
+import { primeSignupToken, applyCaptchaBypass } from "./clerkSignup";
 
 /**
  * Custom email-code auth (no Clerk prebuilt widgets).
@@ -23,6 +24,30 @@ function clerkError(err: unknown): { code: string; message: string } {
   };
 }
 
+/** Auth steps must never hang silently (e.g. a captcha that won't finish). */
+class StepTimeoutError extends Error {}
+
+const STEP_TIMEOUT_MS = 10_000;
+const TIMEOUT_MESSAGE =
+  "That took too long — our sign-in service didn't respond. " +
+  "Check your connection and try again.";
+
+function withTimeout<T>(p: Promise<T>, ms = STEP_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new StepTimeoutError()), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
+}
+
 /** Split a full name for Clerk (instance requires first + last). */
 function splitName(full: string): { firstName: string; lastName: string } {
   const parts = full.trim().split(/\s+/).filter(Boolean);
@@ -39,6 +64,7 @@ export function AuthForm({
   intent?: "signin" | "signup";
   onSignedIn?: () => void;
 }) {
+  const clerk = useClerk();
   const { isLoaded: siLoaded, signIn, setActive } = useSignIn();
   const { isLoaded: suLoaded, signUp } = useSignUp();
   const [step, setStep] = useState<Step>("email");
@@ -48,10 +74,25 @@ export function AuthForm({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [timedOut, setTimedOut] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const codeRef = useRef<HTMLInputElement | null>(null);
 
   const ready = siLoaded && suLoaded;
+
+  // Warm up the captcha-bypass token so sign-up never waits on it.
+  useEffect(() => {
+    void primeSignupToken();
+  }, []);
+
+  function fail(err: unknown) {
+    if (err instanceof StepTimeoutError) {
+      setError(TIMEOUT_MESSAGE);
+      setTimedOut(true);
+    } else {
+      setError(clerkError(err).message);
+    }
+  }
 
   function toStep(next: Step) {
     setStep(next);
@@ -64,7 +105,7 @@ export function AuthForm({
 
   async function startSignIn(emailAddr: string): Promise<boolean> {
     if (!signIn) return false;
-    const attempt = await signIn.create({ identifier: emailAddr });
+    const attempt = await withTimeout(signIn.create({ identifier: emailAddr }));
     const factor = attempt.supportedFirstFactors?.find(
       (f) => f.strategy === "email_code"
     );
@@ -72,10 +113,12 @@ export function AuthForm({
       setError("This account can't sign in with an email code.");
       return false;
     }
-    await signIn.prepareFirstFactor({
-      strategy: "email_code",
-      emailAddressId: factor.emailAddressId,
-    });
+    await withTimeout(
+      signIn.prepareFirstFactor({
+        strategy: "email_code",
+        emailAddressId: factor.emailAddressId,
+      })
+    );
     setMode("signin");
     return true;
   }
@@ -83,8 +126,15 @@ export function AuthForm({
   async function startSignUp(emailAddr: string, fullName: string) {
     if (!signUp) return;
     const { firstName, lastName } = splitName(fullName);
-    await signUp.create({ emailAddress: emailAddr, firstName, lastName });
-    await signUp.prepareEmailAddressVerification({ strategy: "email_code" });
+    // Dev-instance bot protection can hang forever; bypass it when our
+    // backend can vouch for the request (see clerkSignup.ts).
+    if (await primeSignupToken()) applyCaptchaBypass(clerk);
+    await withTimeout(
+      signUp.create({ emailAddress: emailAddr, firstName, lastName })
+    );
+    await withTimeout(
+      signUp.prepareEmailAddressVerification({ strategy: "email_code" })
+    );
     setMode("signup");
   }
 
@@ -95,6 +145,7 @@ export function AuthForm({
     if (!addr) return;
     setBusy(true);
     setError(null);
+    setTimedOut(false);
     setNotice(null);
     try {
       if (mode === "signup" && name.trim()) {
@@ -129,7 +180,7 @@ export function AuthForm({
         }
       }
     } catch (err) {
-      setError(clerkError(err).message);
+      fail(err);
     } finally {
       setBusy(false);
     }
@@ -140,11 +191,12 @@ export function AuthForm({
     if (!ready || busy || !name.trim()) return;
     setBusy(true);
     setError(null);
+    setTimedOut(false);
     try {
       await startSignUp(email.trim(), name);
       toStep("code");
     } catch (err) {
-      setError(clerkError(err).message);
+      fail(err);
     } finally {
       setBusy(false);
     }
@@ -157,12 +209,15 @@ export function AuthForm({
     if (digits.length < 4) return;
     setBusy(true);
     setError(null);
+    setTimedOut(false);
     try {
       if (mode === "signin" && signIn) {
-        const res = await signIn.attemptFirstFactor({
-          strategy: "email_code",
-          code: digits,
-        });
+        const res = await withTimeout(
+          signIn.attemptFirstFactor({
+            strategy: "email_code",
+            code: digits,
+          })
+        );
         if (res.status === "complete") {
           await setActive({ session: res.createdSessionId });
           onSignedIn?.();
@@ -170,9 +225,11 @@ export function AuthForm({
           setError("Something else is needed to sign in. Try again.");
         }
       } else if (signUp) {
-        const res = await signUp.attemptEmailAddressVerification({
-          code: digits,
-        });
+        const res = await withTimeout(
+          signUp.attemptEmailAddressVerification({
+            code: digits,
+          })
+        );
         if (res.status === "complete") {
           await setActive({ session: res.createdSessionId });
           onSignedIn?.();
@@ -181,7 +238,7 @@ export function AuthForm({
         }
       }
     } catch (err) {
-      setError(clerkError(err).message);
+      fail(err);
       setBusy(false);
       return;
     }
@@ -192,6 +249,7 @@ export function AuthForm({
     if (!ready || busy) return;
     setBusy(true);
     setError(null);
+    setTimedOut(false);
     try {
       if (mode === "signin" && signIn) {
         const factor = signIn.supportedFirstFactors?.find(
@@ -210,7 +268,7 @@ export function AuthForm({
       }
       setNotice("A fresh code is on its way.");
     } catch (err) {
-      setError(clerkError(err).message);
+      fail(err);
     } finally {
       setBusy(false);
     }
@@ -274,7 +332,16 @@ export function AuthForm({
           </label>
           {/* Clerk mounts its bot-check here if it ever needs one. */}
           <div id="clerk-captcha" />
-          {error && <p className="form-error">{error}</p>}
+          {error && (
+            <div className="form-error">
+              <span>{error}</span>
+              {timedOut && (
+                <button type="submit" className="btn btn-sm btn-retry">
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
           <button className="btn btn-lg auth-submit" disabled={busy}>
             {busy ? "Sending code…" : "Continue"}
           </button>
@@ -333,7 +400,16 @@ export function AuthForm({
             />
           </label>
           <div id="clerk-captcha" />
-          {error && <p className="form-error">{error}</p>}
+          {error && (
+            <div className="form-error">
+              <span>{error}</span>
+              {timedOut && (
+                <button type="submit" className="btn btn-sm btn-retry">
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
           <button className="btn btn-lg auth-submit" disabled={busy}>
             {busy ? "Creating account…" : "Create account"}
           </button>
@@ -367,7 +443,16 @@ export function AuthForm({
               required
             />
           </label>
-          {error && <p className="form-error">{error}</p>}
+          {error && (
+            <div className="form-error">
+              <span>{error}</span>
+              {timedOut && (
+                <button type="submit" className="btn btn-sm btn-retry">
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
           <button className="btn btn-lg auth-submit" disabled={busy}>
             {busy ? "Checking…" : mode === "signup" ? "Create account" : "Sign in"}
           </button>

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
-import { UserButton } from "@clerk/clerk-react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import ChannelView from "./ChannelView";
+import QuickSwitcher, { type SwitcherPick } from "./QuickSwitcher";
+import UserMenu from "./UserMenu";
 import { CreateWorkspaceForm } from "./Home";
 import {
   FullScreenLoader,
@@ -16,6 +17,7 @@ import {
   PlusIcon,
   LinkIcon,
   CopyIcon,
+  SearchIcon,
   initials,
 } from "./ui";
 
@@ -39,6 +41,19 @@ export default function WorkspacePage() {
   const [modal, setModal] = useState<
     null | "create-channel" | "invite" | "create-workspace"
   >(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  // Cmd+K / Ctrl+K opens the quick switcher from anywhere.
+  useEffect(() => {
+    function onKey(e: globalThis.KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSwitcherOpen((v) => !v);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Remember where we are for next visit / workspace switching.
   useEffect(() => {
@@ -128,7 +143,11 @@ export default function WorkspacePage() {
         </button>
         <div className="rail-spacer" />
         <div className="rail-user">
-          <UserButton />
+          <UserMenu
+            name={me?.name ?? "You"}
+            email={me?.email}
+            imageUrl={me?.imageUrl}
+          />
         </div>
       </nav>
 
@@ -139,6 +158,15 @@ export default function WorkspacePage() {
             {workspace.name}
           </span>
         </div>
+        <button
+          className="sb-search"
+          onClick={() => setSwitcherOpen(true)}
+          title="Search (⌘K)"
+        >
+          <SearchIcon />
+          <span>Search {workspace.name}</span>
+          <kbd>⌘K</kbd>
+        </button>
         <div className="sb-scroll">
           <div className="sb-section">
             <div className="sb-section-head">
@@ -211,6 +239,7 @@ export default function WorkspacePage() {
           channelId={channelId}
           summary={activeChannel}
           workspaceMemberCount={members.filter((m) => !m.isBot).length}
+          canManage={!isGuest}
         />
       ) : (
         <main className="main main-empty">
@@ -227,6 +256,23 @@ export default function WorkspacePage() {
       )}
 
       {/* ---- Modals ---- */}
+      {switcherOpen && (
+        <QuickSwitcher
+          workspaceId={workspaceId}
+          channels={channels}
+          members={members}
+          meId={me?._id ?? null}
+          onClose={() => setSwitcherOpen(false)}
+          onPick={(pick: SwitcherPick) => {
+            setSwitcherOpen(false);
+            if (pick.type === "channel") {
+              navigate(`/w/${workspaceId}/c/${pick.channelId}`);
+            } else {
+              void openDmWith(pick.userId);
+            }
+          }}
+        />
+      )}
       {modal === "create-channel" && (
         <CreateChannelModal
           workspaceId={workspaceId}

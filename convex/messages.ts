@@ -3,7 +3,11 @@ import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
-import { requireChannelAccess } from "./helpers";
+import {
+  requireChannelAccess,
+  requireWorkspaceMember,
+  getChannelMembership,
+} from "./helpers";
 
 /** Join author, grouped reactions, replyCount, and file URL onto messages. */
 async function enrich(
@@ -117,6 +121,76 @@ export const listThread = query({
       parent: enrichedParent,
       replies: await enrich(ctx, replies, user._id),
     };
+  },
+});
+
+/**
+ * Full-text search across all channels visible to me in a workspace.
+ * Returns up to 20 matches (best first) with channel context for the
+ * quick switcher.
+ */
+export const search = query({
+  args: { workspaceId: v.id("workspaces"), query: v.string() },
+  handler: async (ctx, { workspaceId, query: text }) => {
+    const { user, membership } = await requireWorkspaceMember(
+      ctx,
+      workspaceId
+    );
+    const q = text.trim();
+    if (q.length < 2) return [];
+
+    // Channels in this workspace I'm allowed to read.
+    const channels = await ctx.db
+      .query("channels")
+      .withIndex("by_workspace", (idx) => idx.eq("workspaceId", workspaceId))
+      .collect();
+    const visible = new Map<Id<"channels">, Doc<"channels">>();
+    for (const channel of channels) {
+      const cm = await getChannelMembership(ctx, channel._id, user._id);
+      const ok =
+        channel.kind === "channel"
+          ? membership.role !== "guest" || cm !== null
+          : cm !== null;
+      if (ok) visible.set(channel._id, channel);
+    }
+
+    const hits = await ctx.db
+      .query("messages")
+      .withSearchIndex("search_text", (idx) => idx.search("text", q))
+      .take(80);
+
+    const userCache = new Map<Id<"users">, Doc<"users"> | null>();
+    const out = [];
+    for (const m of hits) {
+      const channel = visible.get(m.channelId);
+      if (!channel) continue;
+      if (m.deletedAt !== undefined || m.system) continue;
+      if (!userCache.has(m.authorId))
+        userCache.set(m.authorId, await ctx.db.get(m.authorId));
+      const author = userCache.get(m.authorId) ?? null;
+      let channelLabel = channel.name ? `#${channel.name}` : "";
+      if (channel.kind === "dm") {
+        const rows = await ctx.db
+          .query("channelMembers")
+          .withIndex("by_channel", (idx) => idx.eq("channelId", channel._id))
+          .collect();
+        const otherRow = rows.find((r) => r.userId !== user._id) ?? rows[0];
+        const other = otherRow ? await ctx.db.get(otherRow.userId) : null;
+        channelLabel = other?.name ?? "Direct message";
+      }
+      out.push({
+        _id: m._id,
+        _creationTime: m._creationTime,
+        channelId: m.channelId,
+        channelLabel,
+        channelKind: channel.kind,
+        text: m.text.length > 160 ? m.text.slice(0, 157) + "…" : m.text,
+        authorName: author?.name ?? "Unknown",
+        parentId: m.parentId,
+      });
+      if (out.length >= 20) break;
+    }
+    return out;
   },
 });
 
