@@ -1,0 +1,237 @@
+import { query, mutation } from "./_generated/server";
+import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
+import { Doc, Id } from "./_generated/dataModel";
+import { QueryCtx } from "./_generated/server";
+import { requireChannelAccess } from "./helpers";
+
+/** Join author, grouped reactions, replyCount, and file URL onto messages. */
+async function enrich(
+  ctx: QueryCtx,
+  messages: Doc<"messages">[],
+  myUserId: Id<"users">
+) {
+  const userCache = new Map<Id<"users">, Doc<"users"> | null>();
+  const getUser = async (id: Id<"users">) => {
+    if (!userCache.has(id)) userCache.set(id, await ctx.db.get(id));
+    return userCache.get(id) ?? null;
+  };
+
+  const out = [];
+  for (const m of messages) {
+    const author = await getUser(m.authorId);
+    const deleted = m.deletedAt !== undefined;
+
+    // Reactions grouped by emoji, in order of first appearance.
+    const groups: {
+      emoji: string;
+      count: number;
+      mine: boolean;
+      users: string[];
+    }[] = [];
+    if (!deleted) {
+      const rows = await ctx.db
+        .query("reactions")
+        .withIndex("by_message", (q) => q.eq("messageId", m._id))
+        .collect();
+      const byEmoji = new Map<string, (typeof groups)[number]>();
+      for (const r of rows) {
+        let g = byEmoji.get(r.emoji);
+        if (!g) {
+          g = { emoji: r.emoji, count: 0, mine: false, users: [] };
+          byEmoji.set(r.emoji, g);
+          groups.push(g);
+        }
+        g.count++;
+        if (r.userId === myUserId) g.mine = true;
+        const u = await getUser(r.userId);
+        if (u) g.users.push(u.name);
+      }
+    }
+
+    out.push({
+      _id: m._id,
+      _creationTime: m._creationTime,
+      channelId: m.channelId,
+      authorId: m.authorId,
+      author: {
+        name: author?.name ?? "Unknown",
+        imageUrl: author?.imageUrl,
+        isBot: author?.isBot ?? false,
+      },
+      text: deleted ? "" : m.text,
+      deleted,
+      editedAt: m.editedAt,
+      parentId: m.parentId,
+      replyCount: m.replyCount ?? 0,
+      system: m.system ?? false,
+      mine: m.authorId === myUserId,
+      fileId: deleted ? undefined : m.fileId,
+      fileName: deleted ? undefined : m.fileName,
+      fileType: deleted ? undefined : m.fileType,
+      fileUrl:
+        !deleted && m.fileId ? await ctx.storage.getUrl(m.fileId) : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Paginated top-level messages, newest first (reverse in the UI for newest
+ * last). Compatible with usePaginatedQuery. Thread replies excluded.
+ */
+export const list = query({
+  args: {
+    channelId: v.id("channels"),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, { channelId, paginationOpts }) => {
+    const { user } = await requireChannelAccess(ctx, channelId);
+    const result = await ctx.db
+      .query("messages")
+      .withIndex("by_channel", (q) => q.eq("channelId", channelId))
+      .order("desc")
+      .filter((q) => q.eq(q.field("parentId"), undefined))
+      .paginate(paginationOpts);
+    return {
+      ...result,
+      page: await enrich(ctx, result.page, user._id),
+    };
+  },
+});
+
+/** All replies in a thread (oldest first) plus the enriched parent. */
+export const listThread = query({
+  args: { parentId: v.id("messages") },
+  handler: async (ctx, { parentId }) => {
+    const parent = await ctx.db.get(parentId);
+    if (!parent) throw new Error("Message not found");
+    const { user } = await requireChannelAccess(ctx, parent.channelId);
+    const replies = await ctx.db
+      .query("messages")
+      .withIndex("by_parent", (q) => q.eq("parentId", parentId))
+      .collect();
+    const [enrichedParent] = await enrich(ctx, [parent], user._id);
+    return {
+      parent: enrichedParent,
+      replies: await enrich(ctx, replies, user._id),
+    };
+  },
+});
+
+/**
+ * Send a message. Thread replies via parentId (bumps parent replyCount).
+ * Also clears my typing indicator and marks the channel read for me.
+ */
+export const send = mutation({
+  args: {
+    channelId: v.id("channels"),
+    text: v.string(),
+    parentId: v.optional(v.id("messages")),
+    fileId: v.optional(v.id("_storage")),
+    fileName: v.optional(v.string()),
+    fileType: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    { channelId, text, parentId, fileId, fileName, fileType }
+  ) => {
+    const { user, channelMembership } = await requireChannelAccess(
+      ctx,
+      channelId
+    );
+    const trimmed = text.trim();
+    if (!trimmed && !fileId) throw new Error("Message is empty");
+
+    // Threads are one level deep: replying to a reply attaches to the root.
+    let rootId = parentId;
+    if (parentId) {
+      const parent = await ctx.db.get(parentId);
+      if (!parent || parent.channelId !== channelId)
+        throw new Error("Thread parent not found in this channel");
+      if (parent.parentId) rootId = parent.parentId;
+    }
+
+    const messageId = await ctx.db.insert("messages", {
+      channelId,
+      authorId: user._id,
+      text: trimmed,
+      parentId: rootId,
+      fileId,
+      fileName,
+      fileType,
+    });
+
+    if (rootId) {
+      const root = await ctx.db.get(rootId);
+      if (root)
+        await ctx.db.patch(rootId, { replyCount: (root.replyCount ?? 0) + 1 });
+    }
+
+    // Clear my typing indicator.
+    const typingRow = await ctx.db
+      .query("typing")
+      .withIndex("by_channel_user", (q) =>
+        q.eq("channelId", channelId).eq("userId", user._id)
+      )
+      .unique();
+    if (typingRow) await ctx.db.delete(typingRow._id);
+
+    // Sending marks the channel read for me.
+    const now = Date.now();
+    if (channelMembership) {
+      await ctx.db.patch(channelMembership._id, { lastReadTime: now });
+    } else {
+      await ctx.db.insert("channelMembers", {
+        channelId,
+        userId: user._id,
+        lastReadTime: now,
+      });
+    }
+
+    return messageId;
+  },
+});
+
+/** Edit my own message. */
+export const edit = mutation({
+  args: { messageId: v.id("messages"), text: v.string() },
+  handler: async (ctx, { messageId, text }) => {
+    const message = await ctx.db.get(messageId);
+    if (!message) throw new Error("Message not found");
+    const { user } = await requireChannelAccess(ctx, message.channelId);
+    if (message.authorId !== user._id)
+      throw new Error("You can only edit your own messages");
+    if (message.deletedAt !== undefined)
+      throw new Error("Message was deleted");
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("Message is empty");
+    await ctx.db.patch(messageId, { text: trimmed, editedAt: Date.now() });
+  },
+});
+
+/** Soft-delete my own message (owners/admins can delete anyone's). */
+export const remove = mutation({
+  args: { messageId: v.id("messages") },
+  handler: async (ctx, { messageId }) => {
+    const message = await ctx.db.get(messageId);
+    if (!message) throw new Error("Message not found");
+    const { user, membership } = await requireChannelAccess(
+      ctx,
+      message.channelId
+    );
+    const canModerate =
+      membership.role === "owner" || membership.role === "admin";
+    if (message.authorId !== user._id && !canModerate)
+      throw new Error("You can only delete your own messages");
+    if (message.deletedAt !== undefined) return;
+    await ctx.db.patch(messageId, { deletedAt: Date.now() });
+    if (message.parentId) {
+      const parent = await ctx.db.get(message.parentId);
+      if (parent && (parent.replyCount ?? 0) > 0)
+        await ctx.db.patch(message.parentId, {
+          replyCount: (parent.replyCount ?? 0) - 1,
+        });
+    }
+  },
+});

@@ -8,8 +8,18 @@
  * @module
  */
 
+import type * as channels from "../channels.js";
+import type * as files from "../files.js";
+import type * as helpers from "../helpers.js";
 import type * as http from "../http.js";
+import type * as invites from "../invites.js";
+import type * as messages from "../messages.js";
 import type * as progress from "../progress.js";
+import type * as reactions from "../reactions.js";
+import type * as testSeed from "../testSeed.js";
+import type * as typing from "../typing.js";
+import type * as users from "../users.js";
+import type * as workspaces from "../workspaces.js";
 
 import type {
   ApiFromModules,
@@ -18,8 +28,18 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  channels: typeof channels;
+  files: typeof files;
+  helpers: typeof helpers;
   http: typeof http;
+  invites: typeof invites;
+  messages: typeof messages;
   progress: typeof progress;
+  reactions: typeof reactions;
+  testSeed: typeof testSeed;
+  typing: typeof typing;
+  users: typeof users;
+  workspaces: typeof workspaces;
 }>;
 
 /**

@@ -1,0 +1,99 @@
+import { query, mutation } from "./_generated/server";
+import { v } from "convex/values";
+import { requireUser, requireWorkspaceMember, isOnline } from "./helpers";
+
+/** Create a workspace; creator becomes owner; seeds #general. */
+export const create = mutation({
+  args: { name: v.string() },
+  handler: async (ctx, { name }) => {
+    const user = await requireUser(ctx);
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Workspace name is required");
+    const workspaceId = await ctx.db.insert("workspaces", {
+      name: trimmed,
+      createdBy: user._id,
+    });
+    await ctx.db.insert("members", {
+      workspaceId,
+      userId: user._id,
+      role: "owner",
+    });
+    const generalChannelId = await ctx.db.insert("channels", {
+      workspaceId,
+      name: "general",
+      kind: "channel",
+      createdBy: user._id,
+    });
+    await ctx.db.insert("channelMembers", {
+      channelId: generalChannelId,
+      userId: user._id,
+      lastReadTime: Date.now(),
+    });
+    return { workspaceId, generalChannelId };
+  },
+});
+
+/** Workspaces the current user belongs to (with my role). */
+export const listMine = query({
+  args: {},
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return [];
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_token", (q) =>
+        q.eq("tokenIdentifier", identity.tokenIdentifier)
+      )
+      .unique();
+    if (!user) return [];
+    const memberships = await ctx.db
+      .query("members")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .collect();
+    const out = [];
+    for (const m of memberships) {
+      const ws = await ctx.db.get(m.workspaceId);
+      if (ws) out.push({ ...ws, role: m.role });
+    }
+    return out;
+  },
+});
+
+export const get = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, { workspaceId }) => {
+    const { membership } = await requireWorkspaceMember(ctx, workspaceId);
+    const ws = await ctx.db.get(workspaceId);
+    if (!ws) throw new Error("Workspace not found");
+    return { ...ws, myRole: membership.role };
+  },
+});
+
+/** All members of the workspace with user docs + online flag. */
+export const members = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, { workspaceId }) => {
+    await requireWorkspaceMember(ctx, workspaceId);
+    const rows = await ctx.db
+      .query("members")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .collect();
+    const now = Date.now();
+    const out = [];
+    for (const m of rows) {
+      const user = await ctx.db.get(m.userId);
+      if (!user) continue;
+      out.push({
+        userId: user._id,
+        role: m.role,
+        name: user.name,
+        email: user.email,
+        imageUrl: user.imageUrl,
+        isBot: user.isBot ?? false,
+        online: isOnline(user, now),
+        lastSeenAt: user.lastSeenAt,
+      });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  },
+});

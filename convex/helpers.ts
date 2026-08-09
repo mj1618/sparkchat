@@ -1,0 +1,95 @@
+import { QueryCtx, MutationCtx } from "./_generated/server";
+import { Doc, Id } from "./_generated/dataModel";
+
+type Ctx = QueryCtx | MutationCtx;
+
+/** Authenticated user row, or throw. Every function starts here. */
+export async function requireUser(ctx: Ctx): Promise<Doc<"users">> {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) throw new Error("Not authenticated");
+  const user = await ctx.db
+    .query("users")
+    .withIndex("by_token", (q) =>
+      q.eq("tokenIdentifier", identity.tokenIdentifier)
+    )
+    .unique();
+  if (!user) throw new Error("User not found — call users.ensureUser first");
+  return user;
+}
+
+export async function getWorkspaceMembership(
+  ctx: Ctx,
+  workspaceId: Id<"workspaces">,
+  userId: Id<"users">
+): Promise<Doc<"members"> | null> {
+  return await ctx.db
+    .query("members")
+    .withIndex("by_workspace_user", (q) =>
+      q.eq("workspaceId", workspaceId).eq("userId", userId)
+    )
+    .unique();
+}
+
+/** Throw unless the current user is a member of the workspace. */
+export async function requireWorkspaceMember(
+  ctx: Ctx,
+  workspaceId: Id<"workspaces">
+): Promise<{ user: Doc<"users">; membership: Doc<"members"> }> {
+  const user = await requireUser(ctx);
+  const membership = await getWorkspaceMembership(ctx, workspaceId, user._id);
+  if (!membership) throw new Error("Not a member of this workspace");
+  return { user, membership };
+}
+
+export async function getChannelMembership(
+  ctx: Ctx,
+  channelId: Id<"channels">,
+  userId: Id<"users">
+): Promise<Doc<"channelMembers"> | null> {
+  return await ctx.db
+    .query("channelMembers")
+    .withIndex("by_channel_user", (q) =>
+      q.eq("channelId", channelId).eq("userId", userId)
+    )
+    .unique();
+}
+
+/**
+ * Throw unless the current user can read/post in the channel.
+ * - kind "channel" (public): any non-guest workspace member; guests need a
+ *   channelMembers row.
+ * - private / dm / external: channelMembers row required.
+ */
+export async function requireChannelAccess(
+  ctx: Ctx,
+  channelId: Id<"channels">
+): Promise<{
+  user: Doc<"users">;
+  channel: Doc<"channels">;
+  membership: Doc<"members">;
+  channelMembership: Doc<"channelMembers"> | null;
+}> {
+  const user = await requireUser(ctx);
+  const channel = await ctx.db.get(channelId);
+  if (!channel) throw new Error("Channel not found");
+  const membership = await getWorkspaceMembership(
+    ctx,
+    channel.workspaceId,
+    user._id
+  );
+  if (!membership) throw new Error("Not a member of this workspace");
+  const channelMembership = await getChannelMembership(ctx, channelId, user._id);
+  if (channel.kind === "channel") {
+    if (membership.role === "guest" && !channelMembership)
+      throw new Error("No access to this channel");
+  } else {
+    if (!channelMembership) throw new Error("No access to this channel");
+  }
+  return { user, channel, membership, channelMembership };
+}
+
+export const ONLINE_WINDOW_MS = 60_000;
+
+export function isOnline(user: Doc<"users">, now: number): boolean {
+  return !!user.lastSeenAt && now - user.lastSeenAt < ONLINE_WINDOW_MS;
+}
